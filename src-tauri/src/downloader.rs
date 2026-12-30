@@ -6,19 +6,18 @@ use anyhow::{anyhow, bail, Context};
 use chrono::Local;
 use futures_util::StreamExt;
 use reqwest::header::{
-    ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, COOKIE, RANGE, REFERER,
-    USER_AGENT,
+    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH,
+    CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE, REFERER, USER_AGENT,
 };
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Write};
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter as AsyncBufWriter};
 use uuid::Uuid;
 
 const FLAG_RUNNING: u8 = 0;
@@ -26,11 +25,12 @@ const FLAG_PAUSE: u8 = 1;
 const FLAG_CANCEL: u8 = 2;
 
 const MULTI_SEGMENT_MIN_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB
+const MIN_STEAL_BYTES: u64 = 512 * 1024; // 512 KiB minimum remaining tail to split/steal
+const WRITE_BUFFER_BYTES: usize = 512 * 1024; // 512 KiB buffered positional writes
 const MAX_SEGMENTS: u32 = 16;
 const MIN_SEGMENTS: u32 = 1;
 const MAX_RETRIES: u32 = 3;
 const TICK_INTERVAL_MS: u64 = 220;
-const IO_BUF_SIZE: usize = 256 * 1024;
 const USER_AGENT_STR: &str = "Archiva/0.2.0";
 
 #[derive(Debug, Clone, Default)]
@@ -63,13 +63,6 @@ struct ProbeInfo {
     supports_ranges: bool,
     total_bytes: Option<u64>,
     file_name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PartMeta {
-    url: String,
-    total_bytes: u64,
-    segments_total: u32,
 }
 
 struct ActiveHandle {
@@ -129,11 +122,7 @@ impl DownloadManager {
             let _ = persist_downloads(&state_file, &tasks);
         }
 
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::limited(10))
-            .build()
-            .unwrap_or_else(|_| Client::new());
+        let client = build_worker_client();
 
         Self {
             inner: Arc::new(ManagerInner {
@@ -847,6 +836,93 @@ fn header_str<'a>(resp: &'a reqwest::Response, name: &reqwest::header::HeaderNam
     resp.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
+fn build_worker_client() -> Client {
+    Client::builder()
+        .tcp_nodelay(true)
+        .tcp_keepalive(Some(Duration::from_secs(15)))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(12))
+        .http2_adaptive_window(true)
+        .http2_initial_stream_window_size(Some(4 * 1024 * 1024))
+        .http2_initial_connection_window_size(Some(16 * 1024 * 1024))
+        .pool_max_idle_per_host(4)
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
+fn extension_from_mime(content_type: &str) -> Option<&'static str> {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/x-matroska" => Some("mkv"),
+        "video/quicktime" => Some("mov"),
+        "video/x-msvideo" => Some("avi"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/mp4" => Some("m4a"),
+        "audio/ogg" => Some("ogg"),
+        "audio/wav" | "audio/x-wav" => Some("wav"),
+        "audio/flac" => Some("flac"),
+        "application/pdf" => Some("pdf"),
+        "application/zip" | "application/x-zip-compressed" => Some("zip"),
+        "application/x-rar-compressed" | "application/vnd.rar" => Some("rar"),
+        "application/x-7z-compressed" => Some("7z"),
+        "application/gzip" => Some("gz"),
+        "application/x-msdownload" => Some("exe"),
+        "application/x-msi" => Some("msi"),
+        "image/jpeg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+fn has_file_extension(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn finalize_file_name(
+    final_url: &str,
+    cd: Option<&str>,
+    content_type: Option<&str>,
+    suggested: Option<&str>,
+) -> String {
+    let base = if cd.is_some() {
+        extract_file_name(final_url, cd)
+    } else if let Some(s) = suggested
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sanitize_download_name)
+        .filter(|s| !s.is_empty() && s != "descarga.bin")
+    {
+        s
+    } else {
+        extract_file_name(final_url, None)
+    };
+
+    let with_ext = if !has_file_extension(&base) {
+        if let Some(ext) = content_type.and_then(extension_from_mime) {
+            format!("{}.{}", base, ext)
+        } else {
+            base
+        }
+    } else {
+        base
+    };
+
+    truncate_filename_preserving_ext(&with_ext, 120)
+}
+
 fn apply_request_headers(
     mut req: reqwest::RequestBuilder,
     opts: &DownloadRequestOptions,
@@ -857,7 +933,11 @@ fn apply_request_headers(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(USER_AGENT_STR);
-    req = req.header(USER_AGENT, ua);
+    req = req
+        .header(USER_AGENT, ua)
+        .header(ACCEPT, "*/*")
+        .header(ACCEPT_ENCODING, "identity")
+        .header(ACCEPT_LANGUAGE, "es-ES,es;q=0.9,en;q=0.8");
 
     if let Some(cookie) = opts
         .cookies
@@ -903,18 +983,12 @@ async fn probe_url(
                     header_str(&resp, &CONTENT_LENGTH).and_then(|v| v.trim().parse::<u64>().ok())
                 });
             let cd = header_str(&resp, &CONTENT_DISPOSITION);
+            let ct = header_str(&resp, &CONTENT_TYPE);
             let final_url = resp.url().to_string();
-            let file_name = if cd.is_some() {
-                extract_file_name(&final_url, cd)
-            } else {
-                opts.suggested_file_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(sanitize_download_name)
-                    .filter(|s| !s.is_empty() && s != "descarga.bin")
-                    .unwrap_or_else(|| extract_file_name(&final_url, None))
-            };
+            let file_name = finalize_file_name(&final_url, cd, ct, opts.suggested_file_name.as_deref());
+
+            let opaque_without_meta = cd.is_none()
+                && (!has_file_extension(&file_name) || file_name.len() > 50);
 
             head_info = Some(ProbeInfo {
                 final_url,
@@ -922,7 +996,7 @@ async fn probe_url(
                 total_bytes,
                 file_name,
             });
-            fallback_needed = false;
+            fallback_needed = opaque_without_meta;
         } else if status != StatusCode::FORBIDDEN
             && status != StatusCode::METHOD_NOT_ALLOWED
             && status != StatusCode::NOT_IMPLEMENTED
@@ -938,15 +1012,28 @@ async fn probe_url(
         }
     }
 
-    // Fall back to ranged GET (first byte only) when HEAD fails or returns 403/405.
-    let resp = apply_request_headers(client.get(url), opts)
+    // Fall back to ranged GET (first byte only) when HEAD fails, returns 403/405,
+    // or lacks Content-Disposition/extension metadata.
+    let resp_res = apply_request_headers(client.get(url), opts)
         .header(RANGE, "bytes=0-0")
         .send()
-        .await
-        .context("No se pudo conectar con el servidor de descarga")?;
+        .await;
+
+    let resp = match resp_res {
+        Ok(r) => r,
+        Err(err) => {
+            if let Some(info) = head_info {
+                return Ok(info);
+            }
+            return Err(err).context("No se pudo conectar con el servidor de descarga");
+        }
+    };
 
     let status = resp.status();
     if !status.is_success() && status != StatusCode::PARTIAL_CONTENT {
+        if let Some(info) = head_info {
+            return Ok(info);
+        }
         bail!("El servidor respondió con HTTP {}", status.as_u16());
     }
 
@@ -962,20 +1049,10 @@ async fn probe_url(
             header_str(&resp, &CONTENT_LENGTH).and_then(|v| v.trim().parse::<u64>().ok())
         });
     let cd = header_str(&resp, &CONTENT_DISPOSITION);
+    let ct = header_str(&resp, &CONTENT_TYPE);
     let final_url = resp.url().to_string();
-    let file_name = if cd.is_some() {
-        extract_file_name(&final_url, cd)
-    } else {
-        opts.suggested_file_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(sanitize_download_name)
-            .filter(|s| !s.is_empty() && s != "descarga.bin")
-            .unwrap_or_else(|| extract_file_name(&final_url, None))
-    };
+    let file_name = finalize_file_name(&final_url, cd, ct, opts.suggested_file_name.as_deref());
 
-    // Drop response immediately without reading the body.
     drop(resp);
 
     Ok(ProbeInfo {
@@ -1355,39 +1432,256 @@ fn spawn_progress_ticker(
     })
 }
 
-fn prepare_multi_part_meta(
-    task_parts_dir: &Path,
-    url: &str,
-    total_bytes: u64,
-    segments_total: u32,
-) {
-    let meta_path = task_parts_dir.join("meta.json");
-    let matches_existing = fs::read_to_string(&meta_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<PartMeta>(&raw).ok())
-        .is_some_and(|meta| {
-            meta.url == url
-                && meta.total_bytes == total_bytes
-                && meta.segments_total == segments_total
-        });
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedRange {
+    current: u64,
+    end: u64,
+}
 
-    if !matches_existing {
-        if let Ok(entries) = fs::read_dir(task_parts_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.ends_with(".part") {
-                    let _ = fs::remove_file(entry.path());
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RangesState {
+    url: String,
+    total_bytes: u64,
+    ranges: Vec<SavedRange>,
+}
+
+struct WorkSegment {
+    current: Arc<AtomicU64>,
+    end: Arc<AtomicU64>,
+    in_progress: bool,
+}
+
+struct WorkQueue {
+    segments: Vec<WorkSegment>,
+}
+
+impl WorkQueue {
+    fn from_saved(ranges: Vec<SavedRange>) -> Self {
+        let segments = ranges
+            .into_iter()
+            .filter(|r| r.current <= r.end)
+            .map(|r| WorkSegment {
+                current: Arc::new(AtomicU64::new(r.current)),
+                end: Arc::new(AtomicU64::new(r.end)),
+                in_progress: false,
+            })
+            .collect();
+        Self { segments }
+    }
+
+    fn claim_initial(&mut self, index: usize) -> Option<(usize, Arc<AtomicU64>, Arc<AtomicU64>)> {
+        let seg = self.segments.get_mut(index)?;
+        if seg.in_progress {
+            return None;
+        }
+        let cur = seg.current.load(Ordering::Acquire);
+        let end = seg.end.load(Ordering::Acquire);
+        if cur > end {
+            return None;
+        }
+        seg.in_progress = true;
+        Some((index, seg.current.clone(), seg.end.clone()))
+    }
+
+    /// Claim an unclaimed range first; otherwise steal the trailing half of the largest active range.
+    fn claim_or_steal(&mut self) -> Option<(usize, Arc<AtomicU64>, Arc<AtomicU64>)> {
+        // 1. Any unclaimed pending range (e.g., released after HTTP 429/503 step-down)
+        for (idx, seg) in self.segments.iter_mut().enumerate() {
+            if !seg.in_progress {
+                let cur = seg.current.load(Ordering::Acquire);
+                let end = seg.end.load(Ordering::Acquire);
+                if cur <= end {
+                    seg.in_progress = true;
+                    return Some((idx, seg.current.clone(), seg.end.clone()));
                 }
             }
         }
-        let meta = PartMeta {
-            url: url.to_string(),
-            total_bytes,
-            segments_total,
-        };
-        if let Ok(json) = serde_json::to_string(&meta) {
-            let _ = fs::write(meta_path, json);
+
+        // 2. Steal trailing half of the active segment with the most remaining bytes
+        let mut best_idx: Option<usize> = None;
+        let mut best_rem: u64 = 0;
+        let mut best_cur: u64 = 0;
+        let mut best_end: u64 = 0;
+
+        for (idx, seg) in self.segments.iter().enumerate() {
+            if !seg.in_progress {
+                continue;
+            }
+            let cur = seg.current.load(Ordering::Acquire);
+            let end = seg.end.load(Ordering::Acquire);
+            if end >= cur {
+                let rem = end - cur + 1;
+                if rem > best_rem {
+                    best_rem = rem;
+                    best_cur = cur;
+                    best_end = end;
+                    best_idx = Some(idx);
+                }
+            }
         }
+
+        let target_idx = best_idx?;
+        if best_rem < MIN_STEAL_BYTES {
+            return None;
+        }
+
+        // Split strictly past current cursor so neither worker overlaps bytes.
+        let mid = best_cur + best_rem / 2;
+        if mid >= best_end {
+            return None;
+        }
+
+        // Atomically shrink donor segment's end FIRST before creating stolen tail.
+        let prev_end = self.segments[target_idx].end.fetch_min(mid, Ordering::AcqRel);
+        if prev_end <= mid {
+            return None;
+        }
+
+        let new_start = mid + 1;
+        let cur_arc = Arc::new(AtomicU64::new(new_start));
+        let end_arc = Arc::new(AtomicU64::new(prev_end));
+        let new_idx = self.segments.len();
+        self.segments.push(WorkSegment {
+            current: cur_arc.clone(),
+            end: end_arc.clone(),
+            in_progress: true,
+        });
+
+        Some((new_idx, cur_arc, end_arc))
+    }
+
+    fn release(&mut self, index: usize) {
+        if let Some(seg) = self.segments.get_mut(index) {
+            seg.in_progress = false;
+        }
+    }
+
+    fn remaining_ranges(&self) -> Vec<SavedRange> {
+        self.segments
+            .iter()
+            .filter_map(|seg| {
+                let cur = seg.current.load(Ordering::Acquire);
+                let end = seg.end.load(Ordering::Acquire);
+                if cur <= end {
+                    Some(SavedRange { current: cur, end })
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn has_remaining(&self) -> bool {
+        self.segments.iter().any(|seg| {
+            seg.current.load(Ordering::Acquire) <= seg.end.load(Ordering::Acquire)
+        })
+    }
+}
+
+fn write_all_at_offset(file: &File, mut offset: u64, mut data: &[u8]) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        while !data.is_empty() {
+            let written = file.seek_write(data, offset)?;
+            if written == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "seek_write wrote 0 bytes",
+                ));
+            }
+            offset += written as u64;
+            data = &data[written..];
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(data, offset)
+    }
+}
+
+async fn flush_chunk_buffer(
+    file: Arc<File>,
+    offset: u64,
+    buffer: Vec<u8>,
+) -> anyhow::Result<Vec<u8>> {
+    if buffer.is_empty() {
+        return Ok(buffer);
+    }
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        write_all_at_offset(&file, offset, &buffer)
+            .context("Error escribiendo bloque en disco")?;
+        let mut reused = buffer;
+        reused.clear();
+        Ok(reused)
+    })
+    .await
+    .context("Error en tarea de escritura")?
+}
+
+fn load_or_init_payload(
+    task_parts_dir: &Path,
+    url: &str,
+    total_bytes: u64,
+    worker_count: u32,
+) -> anyhow::Result<(PathBuf, Vec<SavedRange>, u64)> {
+    let payload_path = task_parts_dir.join("payload.part");
+    let ranges_path = task_parts_dir.join("ranges.json");
+
+    if payload_path.exists() && ranges_path.exists() {
+        if let (Ok(meta), Ok(raw)) = (fs::metadata(&payload_path), fs::read_to_string(&ranges_path)) {
+            if meta.len() == total_bytes {
+                if let Ok(state) = serde_json::from_str::<RangesState>(&raw) {
+                    if state.url == url && state.total_bytes == total_bytes {
+                        let remaining: u64 = state
+                            .ranges
+                            .iter()
+                            .filter(|r| r.current <= r.end)
+                            .map(|r| r.end - r.current + 1)
+                            .sum();
+                        let done = total_bytes.saturating_sub(remaining);
+                        return Ok((payload_path, state.ranges, done));
+                    }
+                }
+            }
+        }
+    }
+
+    // Fresh pre-allocated single payload file (zero fragmentation & 0 ms assembly!)
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&payload_path)
+        .context("No se pudo crear archivo temporal preasignado")?;
+    file.set_len(total_bytes)
+        .context("No se pudo preasignar espacio en disco")?;
+    drop(file);
+
+    let initial_ranges: Vec<SavedRange> = compute_ranges(total_bytes, worker_count)
+        .into_iter()
+        .map(|(start, end)| SavedRange { current: start, end })
+        .collect();
+
+    Ok((payload_path, initial_ranges, 0))
+}
+
+fn persist_ranges_state(
+    task_parts_dir: &Path,
+    url: &str,
+    total_bytes: u64,
+    ranges: Vec<SavedRange>,
+) {
+    let ranges_path = task_parts_dir.join("ranges.json");
+    let state = RangesState {
+        url: url.to_string(),
+        total_bytes,
+        ranges,
+    };
+    if let Ok(json) = serde_json::to_string(&state) {
+        let _ = fs::write(ranges_path, json);
     }
 }
 
@@ -1405,27 +1699,31 @@ async fn download_multi_segment(
     req_opts: &DownloadRequestOptions,
     on_update: &OnUpdateCallback,
 ) -> anyhow::Result<DownloadOutcome> {
-    prepare_multi_part_meta(task_parts_dir, &probe.final_url, total_bytes, segments_total);
+    let min_split_count = (total_bytes / MULTI_SEGMENT_MIN_BYTES).max(1) as u32;
+    let worker_count = segments_total.min(min_split_count).clamp(MIN_SEGMENTS, MAX_SEGMENTS);
 
-    let ranges = compute_ranges(total_bytes, segments_total);
-    let mut initial_bytes = 0u64;
-    for (idx, (start, end)) in ranges.iter().enumerate() {
-        let expected_len = end - start + 1;
-        let part_path = task_parts_dir.join(format!("seg_{}.part", idx));
-        if let Ok(meta) = fs::metadata(&part_path) {
-            let len = meta.len();
-            if len > expected_len {
-                // Corrupt overshoot: reset this segment cleanly.
-                let _ = fs::remove_file(&part_path);
-            } else {
-                initial_bytes += len;
-            }
-        }
-    }
+    let (payload_path, saved_ranges, initial_bytes) =
+        load_or_init_payload(task_parts_dir, &probe.final_url, total_bytes, worker_count)?;
+
+    let shared_file = Arc::new(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&payload_path)
+            .context("No se pudo abrir archivo temporal para escritura paralela")?,
+    );
+
+    let queue = Arc::new(Mutex::new(WorkQueue::from_saved(saved_ranges)));
+    let initial_claims = queue
+        .lock()
+        .map(|q| q.segments.len())
+        .unwrap_or(0)
+        .min(worker_count as usize);
 
     let downloaded = Arc::new(AtomicU64::new(initial_bytes));
     let active_segments = Arc::new(AtomicU32::new(0));
     let stop_ticker = Arc::new(AtomicBool::new(false));
+    let first_error = Arc::new(Mutex::new(None::<anyhow::Error>));
 
     update_snapshot(&inner, id, false, on_update, |task| {
         task.downloaded_bytes = initial_bytes;
@@ -1445,152 +1743,115 @@ async fn download_multi_segment(
         on_update.clone(),
     );
 
-    let mut handles = Vec::with_capacity(ranges.len());
-    for (idx, (start, end)) in ranges.iter().copied().enumerate() {
-        let client = inner.client.clone();
+    let mut handles = Vec::with_capacity(worker_count as usize);
+    for worker_idx in 0..(worker_count as usize) {
+        // Dedicated client per worker ensures independent TCP sockets even under HTTP/2!
+        let client = build_worker_client();
         let url = probe.final_url.clone();
-        let part_path = task_parts_dir.join(format!("seg_{}.part", idx));
+        let file = shared_file.clone();
+        let queue_clone = queue.clone();
         let control_clone = control.clone();
         let downloaded_clone = downloaded.clone();
         let active_clone = active_segments.clone();
         let seg_opts = req_opts.clone();
+        let err_slot = first_error.clone();
+        let prefer_idx = if worker_idx < initial_claims {
+            Some(worker_idx)
+        } else {
+            None
+        };
 
         handles.push(tokio::spawn(async move {
-            download_segment(
+            run_worker_loop(
                 client,
                 url,
-                start,
-                end,
                 total_bytes,
-                part_path,
+                file,
+                queue_clone,
+                prefer_idx,
                 control_clone,
                 downloaded_clone,
                 active_clone,
                 seg_opts,
+                err_slot,
             )
-            .await
+            .await;
         }));
     }
 
-    let mut any_interrupted = false;
-    let mut first_error: Option<anyhow::Error> = None;
-
     for handle in handles {
-        match handle.await {
-            Ok(Ok(SegmentOutcome::Complete)) => {}
-            Ok(Ok(SegmentOutcome::Interrupted)) => {
-                any_interrupted = true;
-            }
-            Ok(Err(err)) => {
-                if first_error.is_none() {
-                    first_error = Some(err);
-                }
-            }
-            Err(join_err) => {
-                if first_error.is_none() {
-                    first_error = Some(anyhow!("Error en hilo de descarga: {}", join_err));
-                }
-            }
-        }
+        let _ = handle.await;
     }
 
     stop_ticker.store(true, Ordering::Release);
     let _ = ticker.await;
 
+    // Close shared file handle before rename/move.
+    drop(shared_file);
+
+    let remaining = queue
+        .lock()
+        .map(|q| q.remaining_ranges())
+        .unwrap_or_default();
+    let current_downloaded = downloaded.load(Ordering::Relaxed);
+
     if !is_superseded(&inner, id, run_id) {
-        let current_downloaded = downloaded.load(Ordering::Relaxed);
         update_snapshot(&inner, id, true, on_update, |task| {
-            task.downloaded_bytes = current_downloaded;
+            task.downloaded_bytes = current_downloaded.min(total_bytes);
             task.speed_bps = 0;
             task.eta_seconds = None;
             task.segments_active = 0;
         });
     }
 
-    if control.load(Ordering::Acquire) != FLAG_RUNNING || any_interrupted {
+    if control.load(Ordering::Acquire) != FLAG_RUNNING {
+        if control.load(Ordering::Acquire) == FLAG_PAUSE {
+            persist_ranges_state(task_parts_dir, &probe.final_url, total_bytes, remaining);
+        }
         return Ok(DownloadOutcome::Interrupted);
     }
 
-    if let Some(err) = first_error {
+    if !remaining.is_empty() {
+        persist_ranges_state(task_parts_dir, &probe.final_url, total_bytes, remaining);
+        let err = first_error
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .unwrap_or_else(|| anyhow!("No se pudieron completar todos los segmentos de la descarga"));
         return Err(err);
     }
 
-    // All segments finished; assemble atomically into destination folder.
+    // All ranges covered: move pre-allocated payload.part directly (0 ms assembly, zero re-copy!).
     update_snapshot(&inner, id, false, on_update, |task| {
         task.status = DownloadStatus::Assembling;
+        task.downloaded_bytes = total_bytes;
         task.speed_bps = 0;
         task.eta_seconds = None;
         task.segments_active = 0;
     });
 
-    let part_paths_and_lens: Vec<(PathBuf, u64)> = ranges
-        .iter()
-        .enumerate()
-        .map(|(idx, (start, end))| {
-            (
-                task_parts_dir.join(format!("seg_{}.part", idx)),
-                end - start + 1,
-            )
-        })
-        .collect();
     let dest_dir_owned = dest_dir.to_path_buf();
     let file_name_owned = probe.file_name.clone();
-
-    let (final_path, created_folder) = tokio::task::spawn_blocking(move || -> anyhow::Result<(PathBuf, bool)> {
-        let created_folder = !dest_dir_owned.exists();
-        if created_folder {
-            fs::create_dir_all(&dest_dir_owned)
-                .with_context(|| format!("No se pudo crear carpeta destino {:?}", dest_dir_owned))?;
-        }
-
-        let final_path = resolve_unique_path(&dest_dir_owned, &file_name_owned);
-        let output_result = (|| -> anyhow::Result<u64> {
-            let out_file = File::create(&final_path)
-                .with_context(|| format!("No se pudo crear archivo destino {:?}", final_path))?;
-            let mut writer = BufWriter::with_capacity(IO_BUF_SIZE, out_file);
-            let mut total_written = 0u64;
-
-            for (part_path, expected_len) in &part_paths_and_lens {
-                let in_file = File::open(part_path)
-                    .with_context(|| format!("Falta segmento temporal {:?}", part_path))?;
-                let mut reader = BufReader::with_capacity(IO_BUF_SIZE, in_file);
-                let copied = std::io::copy(&mut reader, &mut writer)
-                    .with_context(|| format!("Error al ensamblar segmento {:?}", part_path))?;
-                if copied != *expected_len {
-                    bail!(
-                        "Segmento incompleto ({} / {} bytes)",
-                        copied,
-                        expected_len
-                    );
-                }
-                total_written += copied;
-            }
-
-            writer.flush().context("Error al finalizar escritura del archivo")?;
-            drop(writer);
-
-            let disk_len = fs::metadata(&final_path)
-                .with_context(|| format!("No se pudo verificar tamaño de {:?}", final_path))?
+    let (final_path, created_folder) =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<(PathBuf, bool)> {
+            let disk_len = fs::metadata(&payload_path)
+                .with_context(|| format!("No se pudo verificar {:?}", payload_path))?
                 .len();
-            if total_written != total_bytes || disk_len != total_bytes {
-                bail!(
-                    "Tamaño final inconsistente ({} / {} bytes)",
-                    disk_len,
-                    total_bytes
-                );
+            if disk_len != total_bytes {
+                bail!("Tamaño final inconsistente ({} / {} bytes)", disk_len, total_bytes);
             }
-            Ok(disk_len)
-        })();
-
-        if let Err(err) = output_result {
-            let _ = fs::remove_file(&final_path);
-            return Err(err);
-        }
-
-        Ok((final_path, created_folder))
-    })
-    .await
-    .context("Error en tarea de ensamblaje")??;
+            let created_folder = !dest_dir_owned.exists();
+            if created_folder {
+                fs::create_dir_all(&dest_dir_owned).with_context(|| {
+                    format!("No se pudo crear carpeta destino {:?}", dest_dir_owned)
+                })?;
+            }
+            let final_path = resolve_unique_path(&dest_dir_owned, &file_name_owned);
+            move_part_to_destination(&payload_path, &final_path, total_bytes)?;
+            Ok((final_path, created_folder))
+        })
+        .await
+        .context("Error al mover descarga al destino")??;
 
     Ok(DownloadOutcome::Completed {
         final_path,
@@ -1599,114 +1860,232 @@ async fn download_multi_segment(
     })
 }
 
+enum RangeFetchResult {
+    Complete,
+    Interrupted,
+    RateLimited,
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn download_segment(
+async fn run_worker_loop(
     client: Client,
     url: String,
-    start: u64,
-    end: u64,
     total_bytes: u64,
-    part_path: PathBuf,
+    file: Arc<File>,
+    queue: Arc<Mutex<WorkQueue>>,
+    mut initial_idx: Option<usize>,
     control: Arc<AtomicU8>,
     downloaded: Arc<AtomicU64>,
     active_segments: Arc<AtomicU32>,
     req_opts: DownloadRequestOptions,
-) -> anyhow::Result<SegmentOutcome> {
-    let expected_len = end - start + 1;
-    let mut existing = tokio::fs::metadata(&part_path)
-        .await
-        .map(|m| m.len())
-        .unwrap_or(0);
-
-    if existing >= expected_len {
-        return Ok(SegmentOutcome::Complete);
-    }
-
+    first_error: Arc<Mutex<Option<anyhow::Error>>>,
+) {
     struct ActiveGuard(Arc<AtomicU32>);
     impl Drop for ActiveGuard {
         fn drop(&mut self) {
             self.0.fetch_sub(1, Ordering::Relaxed);
         }
     }
-    active_segments.fetch_add(1, Ordering::Relaxed);
-    let _active_guard = ActiveGuard(active_segments);
 
-    let mut attempt: u32 = 0;
+    active_segments.fetch_add(1, Ordering::Relaxed);
+    let _active_guard = ActiveGuard(active_segments.clone());
+    let mut write_buf = Vec::with_capacity(WRITE_BUFFER_BYTES);
+
     loop {
         if control.load(Ordering::Acquire) != FLAG_RUNNING {
-            return Ok(SegmentOutcome::Interrupted);
+            break;
         }
 
-        let range_start = start + existing;
-        let range_header = format!("bytes={}-{}", range_start, end);
+        let next_claim = {
+            let Ok(mut q) = queue.lock() else {
+                break;
+            };
+            if let Some(idx) = initial_idx.take() {
+                q.claim_initial(idx).or_else(|| q.claim_or_steal())
+            } else {
+                q.claim_or_steal()
+            }
+        };
 
+        let Some((seg_idx, cur_atomic, end_atomic)) = next_claim else {
+            break;
+        };
+
+        let res = fetch_dynamic_segment(
+            &client,
+            &url,
+            total_bytes,
+            &file,
+            &cur_atomic,
+            &end_atomic,
+            &mut write_buf,
+            &control,
+            &downloaded,
+            &req_opts,
+        )
+        .await;
+
+        match res {
+            Ok(RangeFetchResult::Complete) => {
+                if let Ok(mut q) = queue.lock() {
+                    q.release(seg_idx);
+                }
+            }
+            Ok(RangeFetchResult::Interrupted) => {
+                if let Ok(mut q) = queue.lock() {
+                    q.release(seg_idx);
+                }
+                break;
+            }
+            Ok(RangeFetchResult::RateLimited) => {
+                if let Ok(mut q) = queue.lock() {
+                    q.release(seg_idx);
+                }
+                // Step down gracefully when other workers are already making progress!
+                if active_segments.load(Ordering::Acquire) > 1 {
+                    break;
+                }
+                // We are the last worker alive: brief backoff and continue.
+                tokio::time::sleep(Duration::from_millis(800)).await;
+            }
+            Err(err) => {
+                let has_more = queue.lock().map(|mut q| {
+                    q.release(seg_idx);
+                    q.has_remaining()
+                }).unwrap_or(false);
+
+                if control.load(Ordering::Acquire) == FLAG_RUNNING {
+                    // Only surface error if this worker couldn't recover and no other worker survives.
+                    if let Ok(mut slot) = first_error.lock() {
+                        if slot.is_none() {
+                            *slot = Some(err);
+                        }
+                    }
+                    if !has_more || active_segments.load(Ordering::Acquire) <= 1 {
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_dynamic_segment(
+    client: &Client,
+    url: &str,
+    total_bytes: u64,
+    file: &Arc<File>,
+    cur_atomic: &AtomicU64,
+    end_atomic: &AtomicU64,
+    write_buf: &mut Vec<u8>,
+    control: &AtomicU8,
+    downloaded: &AtomicU64,
+    req_opts: &DownloadRequestOptions,
+) -> anyhow::Result<RangeFetchResult> {
+    let mut attempt: u32 = 0;
+
+    loop {
+        if control.load(Ordering::Acquire) != FLAG_RUNNING {
+            return Ok(RangeFetchResult::Interrupted);
+        }
+
+        let start_pos = cur_atomic.load(Ordering::Acquire);
+        let target_end = end_atomic.load(Ordering::Acquire);
+        if start_pos > target_end {
+            return Ok(RangeFetchResult::Complete);
+        }
+
+        let range_header = format!("bytes={}-{}", start_pos, target_end);
         let attempt_res = async {
-            let resp = apply_request_headers(client.get(&url), &req_opts)
+            let resp = apply_request_headers(client.get(url), req_opts)
                 .header(RANGE, range_header)
                 .send()
                 .await
                 .context("Error de conexión al descargar segmento")?;
 
             let status = resp.status();
+            if status == StatusCode::TOO_MANY_REQUESTS
+                || status == StatusCode::SERVICE_UNAVAILABLE
+            {
+                return Ok(RangeFetchResult::RateLimited);
+            }
+
             let valid_partial = status == StatusCode::PARTIAL_CONTENT;
             let valid_full_single = status == StatusCode::OK
-                && range_start == 0
-                && expected_len == total_bytes;
+                && start_pos == 0
+                && target_end + 1 == total_bytes;
 
             if !valid_partial && !valid_full_single {
                 bail!("El servidor no aceptó el rango solicitado (HTTP {})", status.as_u16());
             }
 
-            let mut file = if existing == 0 {
-                tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&part_path)
-                    .await
-                    .context("No se pudo crear archivo de segmento")?
-            } else {
-                tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&part_path)
-                    .await
-                    .context("No se pudo abrir archivo de segmento")?
-            };
+            let mut cursor = start_pos;
+            let mut buf_start_offset = cursor;
+            write_buf.clear();
 
             let mut stream = resp.bytes_stream();
             while let Some(chunk_res) = stream.next().await {
                 if control.load(Ordering::Acquire) != FLAG_RUNNING {
-                    let _ = file.flush().await;
-                    return Ok(SegmentOutcome::Interrupted);
+                    if !write_buf.is_empty() {
+                        let moved = std::mem::take(write_buf);
+                        let reused = flush_chunk_buffer(file.clone(), buf_start_offset, moved).await?;
+                        *write_buf = reused;
+                        cur_atomic.store(cursor, Ordering::Release);
+                    }
+                    return Ok(RangeFetchResult::Interrupted);
                 }
 
                 let chunk = chunk_res.context("Error leyendo datos del servidor")?;
-                let remaining = expected_len.saturating_sub(existing);
-                if remaining == 0 {
+                // Re-read end_atomic in case another idle worker stole our trailing half!
+                let live_end = end_atomic.load(Ordering::Acquire);
+                if cursor > live_end {
                     break;
                 }
-                let to_write = chunk.len().min(remaining as usize);
-                file.write_all(&chunk[..to_write])
-                    .await
-                    .context("Error escribiendo segmento en disco")?;
-                existing += to_write as u64;
-                downloaded.fetch_add(to_write as u64, Ordering::Relaxed);
 
-                if existing >= expected_len {
+                let allowed = (live_end - cursor + 1) as usize;
+                let to_copy = chunk.len().min(allowed);
+                if to_copy == 0 {
+                    break;
+                }
+
+                if write_buf.is_empty() {
+                    buf_start_offset = cursor;
+                }
+                write_buf.extend_from_slice(&chunk[..to_copy]);
+                cursor += to_copy as u64;
+                downloaded.fetch_add(to_copy as u64, Ordering::Relaxed);
+
+                if write_buf.len() >= WRITE_BUFFER_BYTES {
+                    let moved = std::mem::take(write_buf);
+                    let reused = flush_chunk_buffer(file.clone(), buf_start_offset, moved).await?;
+                    *write_buf = reused;
+                    cur_atomic.store(cursor, Ordering::Release);
+                    buf_start_offset = cursor;
+                }
+
+                if cursor > live_end {
                     break;
                 }
             }
 
-            file.flush().await.context("Error vaciando búfer de segmento")?;
-            if existing < expected_len {
+            if !write_buf.is_empty() {
+                let moved = std::mem::take(write_buf);
+                let reused = flush_chunk_buffer(file.clone(), buf_start_offset, moved).await?;
+                *write_buf = reused;
+            }
+            cur_atomic.store(cursor, Ordering::Release);
+
+            let live_end = end_atomic.load(Ordering::Acquire);
+            if cursor <= live_end {
                 bail!(
                     "Conexión cerrada antes de completar segmento ({} / {} bytes)",
-                    existing,
-                    expected_len
+                    cursor,
+                    live_end + 1
                 );
             }
-            Ok(SegmentOutcome::Complete)
+            Ok(RangeFetchResult::Complete)
         }
         .await;
 
@@ -1714,13 +2093,13 @@ async fn download_segment(
             Ok(outcome) => return Ok(outcome),
             Err(err) => {
                 if control.load(Ordering::Acquire) != FLAG_RUNNING {
-                    return Ok(SegmentOutcome::Interrupted);
+                    return Ok(RangeFetchResult::Interrupted);
                 }
                 attempt += 1;
                 if attempt > MAX_RETRIES {
                     return Err(err);
                 }
-                tokio::time::sleep(Duration::from_millis(300 * attempt as u64)).await;
+                tokio::time::sleep(Duration::from_millis(250 * attempt as u64)).await;
             }
         }
     }
@@ -1792,7 +2171,7 @@ async fn download_single_stream(
             downloaded.store(0, Ordering::Relaxed);
         }
 
-        let mut file = if append {
+        let raw_file = if append {
             tokio::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -1808,6 +2187,7 @@ async fn download_single_stream(
                 .await
                 .context("No se pudo crear archivo temporal")?
         };
+        let mut file = AsyncBufWriter::with_capacity(WRITE_BUFFER_BYTES, raw_file);
 
         let mut stream = resp.bytes_stream();
         while let Some(chunk_res) = stream.next().await {
@@ -2194,6 +2574,204 @@ mod tests {
             assert_eq!(list[0].status, DownloadStatus::Completed);
             assert!(!list[0].supports_ranges);
 
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn infers_extension_from_content_type_and_forwards_auth_headers() {
+        assert_eq!(extension_from_mime("video/mp4; codecs=avc1"), Some("mp4"));
+        assert_eq!(extension_from_mime("application/pdf"), Some("pdf"));
+        assert_eq!(extension_from_mime("application/octet-stream"), None);
+
+        let name = finalize_file_name(
+            "https://example.com/eyJtZWRpYUlkIjoiYWJjMTIzIn0",
+            None,
+            Some("video/mp4"),
+            None,
+        );
+        assert!(name.ends_with(".mp4"), "expected .mp4 extension in {}", name);
+
+        run_async(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("local_addr");
+            let url = format!("http://{}/opaque_token_video", addr);
+            let payload: Arc<Vec<u8>> = Arc::new(vec![42u8; 64 * 1024]);
+            let saw_cookie = Arc::new(AtomicBool::new(false));
+            let saw_referer = Arc::new(AtomicBool::new(false));
+            let sc = saw_cookie.clone();
+            let sr = saw_referer.clone();
+
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let data = payload.clone();
+                    let sc = sc.clone();
+                    let sr = sr.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let Ok(n) = socket.read(&mut buf).await else { return };
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let method = req.lines().next().unwrap_or("").split_whitespace().next().unwrap_or("GET");
+                        for line in req.lines() {
+                            if line.to_ascii_lowercase().starts_with("cookie:") && line.contains("sid=secret123") {
+                                sc.store(true, Ordering::Relaxed);
+                            }
+                            if line.to_ascii_lowercase().starts_with("referer:") && line.contains("https://example.com/") {
+                                sr.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        if method.eq_ignore_ascii_case("HEAD") {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                        } else {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.write_all(&data).await;
+                        }
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            });
+
+            let storage = tempdir().expect("storage");
+            let dest = tempdir().expect("dest");
+            let manager = DownloadManager::with_storage_dir(storage.path().to_path_buf());
+            let mut cfg = default_config();
+            cfg.watch_dir = dest.path().to_string_lossy().to_string();
+
+            let (tx, rx) = mpsc::channel();
+            manager
+                .start_download_with_options(
+                    url,
+                    4,
+                    DownloadRequestOptions {
+                        custom_dest_dir: Some(dest.path().to_string_lossy().to_string()),
+                        cookies: Some("sid=secret123".to_string()),
+                        referer: Some("https://example.com/".to_string()),
+                        ..Default::default()
+                    },
+                    cfg,
+                    Arc::new(|_| {}),
+                    Arc::new(move |done| {
+                        let _ = tx.send(done);
+                    }),
+                )
+                .expect("start");
+
+            let done = rx.recv_timeout(Duration::from_secs(15)).expect("complete");
+            assert!(done.final_path.to_string_lossy().ends_with(".mp4"));
+            assert!(saw_cookie.load(Ordering::Relaxed));
+            assert!(saw_referer.load(Ordering::Relaxed));
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn gracefully_steps_down_on_429_rate_limit() {
+        run_async(async {
+            let size = 4 * 1024 * 1024usize;
+            let payload: Arc<Vec<u8>> = Arc::new(
+                (0..size)
+                    .map(|i| ((i.wrapping_mul(13) ^ (i >> 5)) & 0xFF) as u8)
+                    .collect(),
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("local_addr");
+            let url = format!("http://{}/video_4mb.mp4", addr);
+            let inflight = Arc::new(AtomicU32::new(0));
+
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let data = payload.clone();
+                    let inflight = inflight.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let Ok(n) = socket.read(&mut buf).await else { return };
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let method = req.lines().next().unwrap_or("").split_whitespace().next().unwrap_or("GET");
+                        if method.eq_ignore_ascii_case("HEAD") {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.shutdown().await;
+                            return;
+                        }
+
+                        let active = inflight.fetch_add(1, Ordering::Relaxed) + 1;
+                        if active > 2 {
+                            inflight.fetch_sub(1, Ordering::Relaxed);
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                            let _ = socket.shutdown().await;
+                            return;
+                        }
+
+                        let range_header = req.lines().find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("range") {
+                                Some(v.trim().to_string())
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(range) = range_header.and_then(|r| r.strip_prefix("bytes=").map(str::to_string)) {
+                            if let Some((s, e)) = range.split_once('-') {
+                                let start = s.trim().parse::<usize>().unwrap_or(0);
+                                let end = e.trim().parse::<usize>().unwrap_or(data.len() - 1).min(data.len() - 1);
+                                let slice = &data[start..=end];
+                                let resp = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                    slice.len(), start, end, data.len()
+                                );
+                                let _ = socket.write_all(resp.as_bytes()).await;
+                                let _ = socket.write_all(slice).await;
+                            }
+                        }
+                        let _ = socket.shutdown().await;
+                        inflight.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+            });
+
+            let storage = tempdir().expect("storage");
+            let dest = tempdir().expect("dest");
+            let manager = DownloadManager::with_storage_dir(storage.path().to_path_buf());
+            let mut cfg = default_config();
+            cfg.watch_dir = dest.path().to_string_lossy().to_string();
+
+            let (tx, rx) = mpsc::channel();
+            manager
+                .start_download(
+                    url,
+                    2,
+                    Some(dest.path().to_string_lossy().to_string()),
+                    cfg,
+                    Arc::new(|_| {}),
+                    Arc::new(move |done| {
+                        let _ = tx.send(done);
+                    }),
+                )
+                .expect("start");
+
+            let done = rx.recv_timeout(Duration::from_secs(20)).expect("complete");
+            assert_eq!(done.size_bytes, size as u64);
+            let saved = fs::read(&done.final_path).expect("read");
+            assert_eq!(saved.len(), size);
             server.abort();
         });
     }

@@ -36,6 +36,7 @@ import type {
   AppConfig,
   AppSnapshot,
   CategoryRule,
+  DownloadTaskSnapshot,
   HistoryEntry,
   MainTab,
   OrganizeReport,
@@ -125,12 +126,18 @@ export function MainWindow() {
     if (!isTauriRuntime()) return;
 
     let unlistenState: (() => void) | undefined;
+    let unlistenDownloadsList: (() => void) | undefined;
     let unlistenSearch: (() => void) | undefined;
     let unlistenDownloads: (() => void) | undefined;
     listen<AppSnapshot>("archiva:state-updated", (event) => {
       setSnapshot(event.payload);
     }).then((fn) => {
       unlistenState = fn;
+    });
+    listen<DownloadTaskSnapshot[]>("archiva:downloads-updated", (event) => {
+      setSnapshot((prev) => (prev ? { ...prev, downloads: event.payload } : prev));
+    }).then((fn) => {
+      unlistenDownloadsList = fn;
     });
     listen("archiva:open-quick-search", () => {
       setQuickSearchOpen(true);
@@ -149,6 +156,7 @@ export function MainWindow() {
 
     return () => {
       unlistenState?.();
+      unlistenDownloadsList?.();
       unlistenSearch?.();
       unlistenDownloads?.();
     };

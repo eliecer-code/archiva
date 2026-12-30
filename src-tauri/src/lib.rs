@@ -34,6 +34,7 @@ use uuid::Uuid;
 use watcher::WatcherService;
 
 pub const STATE_UPDATED_EVENT: &str = "archiva:state-updated";
+pub const DOWNLOADS_UPDATED_EVENT: &str = "archiva:downloads-updated";
 pub const OPEN_QUICK_SEARCH_EVENT: &str = "archiva:open-quick-search";
 pub const POPUP_WIDTH_LOGICAL: f64 = 440.0;
 pub const POPUP_HEIGHT_LOGICAL: f64 = 332.0;
@@ -77,8 +78,8 @@ fn build_snapshot(state: &AppState) -> AppSnapshot {
 
 pub fn make_downloader_callbacks(app: AppHandle) -> (OnUpdateCallback, OnCompleteCallback) {
     let app_upd = app.clone();
-    let on_update: OnUpdateCallback = Arc::new(move |_snaps| {
-        emit_state_updated(&app_upd);
+    let on_update: OnUpdateCallback = Arc::new(move |snaps| {
+        let _ = app_upd.emit(DOWNLOADS_UPDATED_EVENT, snaps);
     });
 
     let app_done = app;
