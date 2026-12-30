@@ -51,6 +51,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub browser_intercept_enabled: bool,
     pub recent_custom_dirs: Vec<String>,
+    #[serde(default)]
+    pub search_roots: Vec<String>,
     pub rules: Vec<CategoryRule>,
 }
 
@@ -75,6 +77,10 @@ pub struct PendingDownload {
     pub thumbnail_data_url: Option<String>,
     #[serde(default)]
     pub can_extract_zip: bool,
+    #[serde(default)]
+    pub is_remote_download: bool,
+    #[serde(default)]
+    pub download_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,6 +187,31 @@ pub struct OrganizedFileHit {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FastSearchHit {
+    pub file_name: String,
+    pub extension: String,
+    pub full_path: String,
+    pub relative_folder: String,
+    pub root_label: String,
+    pub root_path: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub color_token: String,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FastSearchResponse {
+    pub hits: Vec<FastSearchHit>,
+    pub total_matches: usize,
+    pub total_indexed: usize,
+    pub elapsed_ms: u64,
+    pub from_cache: bool,
+    pub truncated_index: bool,
+    pub searched_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserIntegrationStatus {
     pub registered: bool,
     pub bridge_path: String,
@@ -197,4 +228,6 @@ pub struct MoveResult {
     pub dest_path: String,
     #[serde(default)]
     pub extracted_dir: Option<String>,
+    #[serde(default)]
+    pub started_download: bool,
 }

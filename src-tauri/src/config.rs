@@ -177,6 +177,7 @@ pub fn default_config() -> AppConfig {
         onboarding_completed: false,
         browser_intercept_enabled: true,
         recent_custom_dirs: Vec::new(),
+        search_roots: Vec::new(),
         rules: default_rules(),
     }
 }
@@ -304,6 +305,7 @@ mod tests {
         assert!(parsed.detect_duplicates);
         assert!(!parsed.onboarding_completed);
         assert!(parsed.browser_intercept_enabled);
+        assert!(parsed.search_roots.is_empty());
         assert!(!parsed.rules[0].subfolder_by_month);
         assert!(parsed.rules[0].domains.is_empty());
         assert!(parsed.rules[0].keywords.is_empty());

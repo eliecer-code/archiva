@@ -25,6 +25,7 @@ export interface AppConfig {
   onboarding_completed: boolean;
   browser_intercept_enabled: boolean;
   recent_custom_dirs: string[];
+  search_roots: string[];
   rules: CategoryRule[];
 }
 
@@ -44,6 +45,8 @@ export interface PendingDownload {
   duplicate_of: string | null;
   thumbnail_data_url: string | null;
   can_extract_zip: boolean;
+  is_remote_download?: boolean;
+  download_url?: string | null;
 }
 
 export interface HistoryEntry {
@@ -137,6 +140,41 @@ export interface OrganizedFileHit {
   color_token: string;
 }
 
+export type SearchKindFilter =
+  | "all"
+  | "documents"
+  | "images"
+  | "videos"
+  | "audio"
+  | "archives"
+  | "installers"
+  | "folders";
+
+export type SearchSortBy = "relevance" | "newest" | "largest" | "name";
+
+export interface FastSearchHit {
+  file_name: string;
+  extension: string;
+  full_path: string;
+  relative_folder: string;
+  root_label: string;
+  root_path: string;
+  size_bytes: number;
+  modified_at: string;
+  color_token: string;
+  is_dir: boolean;
+}
+
+export interface FastSearchResponse {
+  hits: FastSearchHit[];
+  total_matches: number;
+  total_indexed: number;
+  elapsed_ms: number;
+  from_cache: boolean;
+  truncated_index: boolean;
+  searched_roots: string[];
+}
+
 export interface BrowserIntegrationStatus {
   registered: boolean;
   bridge_path: string;
@@ -151,6 +189,7 @@ export interface MoveResult {
   folder_name: string;
   dest_path: string;
   extracted_dir: string | null;
+  started_download?: boolean;
 }
 
-export type MainTab = "activity" | "downloads" | "rules" | "settings";
+export type MainTab = "activity" | "search" | "downloads" | "rules" | "settings";
