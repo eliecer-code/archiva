@@ -3,7 +3,7 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
-## [0.2.0] - 2026-12-30 (en rama `feature/v0.2.0-accelerator-and-smart-routing`)
+## [0.2.0] - 2026-12-30
 
 ### Añadido
 - **Acelerador y gestor de descargas multi-conexión (`downloader.rs` + vista `Descargas`):** descargas HTTP segmentadas en paralelo (`4`/`8`/`12`/`16` conexiones con `Accept-Ranges: bytes` / `206`), pausa y reanudación real desde `%APPDATA%/Archiva/parts/`, reintentos automáticos, fallback single-stream, métricas en vivo (`MB/s`, ETA, segmentos activos) y guardado directo en la carpeta clasificada.
