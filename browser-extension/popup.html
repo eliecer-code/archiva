@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Archiva</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="brand">
+        <img src="icons/32x32.png" alt="Archiva" width="22" height="22" />
+        <span class="brand-name">Archiva</span>
+      </div>
+      <span id="status-pill" class="status-pill" data-ok="false">Comprobando…</span>
+    </header>
+
+    <main class="body">
+      <label class="toggle-row">
+        <div>
+          <div class="row-title">Interceptar descargas</div>
+          <div class="row-sub">Envía los archivos al acelerador nativo</div>
+        </div>
+        <input id="enabled-toggle" type="checkbox" checked />
+      </label>
+
+      <div class="threshold-block">
+        <div class="row-title">Tamaño mínimo</div>
+        <div class="segmented" role="group" aria-label="Tamaño mínimo">
+          <button type="button" data-mb="0">Todas</button>
+          <button type="button" data-mb="1">≥ 1 MB</button>
+          <button type="button" data-mb="10">≥ 10 MB</button>
+          <button type="button" data-mb="50">≥ 50 MB</button>
+        </div>
+      </div>
+
+      <p id="hint-text" class="hint">
+        Las descargas compatibles se cancelan en el navegador y se aceleran directamente dentro de Archiva.
+      </p>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

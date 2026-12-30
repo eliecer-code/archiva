@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_download_segments() -> u32 {
+    8
+}
+
+fn default_max_concurrent_downloads() -> u32 {
+    3
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategoryRule {
     pub id: String,
@@ -8,10 +20,12 @@ pub struct CategoryRule {
     pub extensions: Vec<String>,
     pub enabled: bool,
     pub color_token: String,
-}
-
-fn default_auto_check_updates() -> bool {
-    true
+    #[serde(default)]
+    pub subfolder_by_month: bool,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,8 +36,20 @@ pub struct AppConfig {
     pub auto_create_unknown_folder: bool,
     pub minimize_to_tray: bool,
     pub autostart_enabled: bool,
-    #[serde(default = "default_auto_check_updates")]
+    #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub silent_mode: bool,
+    #[serde(default = "default_download_segments")]
+    pub download_segments: u32,
+    #[serde(default = "default_max_concurrent_downloads")]
+    pub max_concurrent_downloads: u32,
+    #[serde(default = "default_true")]
+    pub detect_duplicates: bool,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    #[serde(default = "default_true")]
+    pub browser_intercept_enabled: bool,
     pub recent_custom_dirs: Vec<String>,
     pub rules: Vec<CategoryRule>,
 }
@@ -41,6 +67,14 @@ pub struct PendingDownload {
     pub detected_at: String,
     pub is_preview: bool,
     pub color_token: String,
+    #[serde(default)]
+    pub origin_domain: Option<String>,
+    #[serde(default)]
+    pub duplicate_of: Option<String>,
+    #[serde(default)]
+    pub thumbnail_data_url: Option<String>,
+    #[serde(default)]
+    pub can_extract_zip: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +93,40 @@ pub struct HistoryEntry {
     pub color_token: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DownloadStatus {
+    Queued,
+    Probing,
+    Downloading,
+    Paused,
+    Assembling,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadTaskSnapshot {
+    pub id: String,
+    pub url: String,
+    pub file_name: String,
+    pub dest_dir: String,
+    pub folder_name: String,
+    pub final_path: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub speed_bps: u64,
+    pub eta_seconds: Option<u64>,
+    pub segments_total: u32,
+    pub segments_active: u32,
+    pub supports_ranges: bool,
+    pub status: DownloadStatus,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub color_token: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardStats {
     pub total_organized: usize,
@@ -72,6 +140,8 @@ pub struct AppSnapshot {
     pub pending_downloads: Vec<PendingDownload>,
     pub history: Vec<HistoryEntry>,
     pub stats: DashboardStats,
+    #[serde(default)]
+    pub downloads: Vec<DownloadTaskSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,9 +152,49 @@ pub struct OrganizeReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderPreviewGroup {
+    pub folder_name: String,
+    pub dest_dir: String,
+    pub color_token: String,
+    pub will_create_folder: bool,
+    pub file_count: usize,
+    pub sample_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizePreview {
+    pub watch_dir: String,
+    pub total_files: usize,
+    pub folders_to_create: usize,
+    pub groups: Vec<FolderPreviewGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizedFileHit {
+    pub file_name: String,
+    pub extension: String,
+    pub full_path: String,
+    pub relative_folder: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub color_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserIntegrationStatus {
+    pub registered: bool,
+    pub bridge_path: String,
+    pub extension_dir: String,
+    pub extension_id: String,
+    pub manifest_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveResult {
     pub entry: Option<HistoryEntry>,
     pub is_preview: bool,
     pub folder_name: String,
     pub dest_path: String,
+    #[serde(default)]
+    pub extracted_dir: Option<String>,
 }

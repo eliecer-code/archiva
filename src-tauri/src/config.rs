@@ -42,6 +42,9 @@ fn rule(
         extensions: extensions.iter().map(|e| (*e).to_string()).collect(),
         enabled: true,
         color_token: color_token.to_string(),
+        subfolder_by_month: false,
+        domains: Vec::new(),
+        keywords: Vec::new(),
     }
 }
 
@@ -167,6 +170,12 @@ pub fn default_config() -> AppConfig {
         minimize_to_tray: true,
         autostart_enabled: false,
         auto_check_updates: true,
+        silent_mode: false,
+        download_segments: 8,
+        max_concurrent_downloads: 3,
+        detect_duplicates: true,
+        onboarding_completed: false,
+        browser_intercept_enabled: true,
         recent_custom_dirs: Vec::new(),
         rules: default_rules(),
     }
@@ -267,7 +276,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_config_without_auto_check_updates_defaults_to_true() {
+    fn old_config_without_v02_fields_uses_safe_defaults() {
         let legacy_json = r#"{
             "watch_dir": "C:\\Users\\Test\\Downloads",
             "watch_enabled": true,
@@ -276,9 +285,27 @@ mod tests {
             "minimize_to_tray": true,
             "autostart_enabled": false,
             "recent_custom_dirs": [],
-            "rules": []
+            "rules": [
+                {
+                    "id": "pdf",
+                    "name": "Documentos PDF",
+                    "folder_name": "Documentos PDF",
+                    "extensions": ["pdf"],
+                    "enabled": true,
+                    "color_token": "pdf"
+                }
+            ]
         }"#;
         let parsed: AppConfig = serde_json::from_str(legacy_json).expect("legacy config parses");
         assert!(parsed.auto_check_updates);
+        assert!(!parsed.silent_mode);
+        assert_eq!(parsed.download_segments, 8);
+        assert_eq!(parsed.max_concurrent_downloads, 3);
+        assert!(parsed.detect_duplicates);
+        assert!(!parsed.onboarding_completed);
+        assert!(parsed.browser_intercept_enabled);
+        assert!(!parsed.rules[0].subfolder_by_month);
+        assert!(parsed.rules[0].domains.is_empty());
+        assert!(parsed.rules[0].keywords.is_empty());
     }
 }

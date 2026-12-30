@@ -11,7 +11,14 @@ Detecta cuando finaliza cualquier descarga desde Chrome, Edge, Brave o Firefox, 
 - **Seguridad ante todo:** renombrado automático en colisiones (`nombre (1).ext`), copia verificada por tamaño entre discos y botón **Deshacer** en 1 clic.
 - **Aviso flotante interactivo:** barra proporcional en GPU, pausa al pasar el cursor, **Guardar aquí** (`Enter`), **Cambiar carpeta…** (selector nativo) y **Dejar en Descargas** (`Esc`).
 - **Bandeja del sistema e inicio con Windows:** permanece ligero en segundo plano con acceso rápido desde el icono junto al reloj.
+- **Intercepción tipo IDM (Chrome, Edge y Brave):** extensión Manifest V3 incluida en `browser-extension/` conectada mediante puente nativo (`archiva-bridge.exe` + `HKCU` sin administrador) para cancelar la descarga del navegador y acelerarla directamente dentro de Archiva con sus cookies de sesión.
 - **Actualizaciones automáticas firmadas:** integradas con `tauri-plugin-updater` y **GitHub Releases** (`latest.json` + firma criptográfica `minisign`).
+
+## Activar intercepción tipo IDM en tu navegador
+
+1. Abre **Archiva → Preferencias → Integración con navegadores (modo IDM)** y pulsa **Abrir carpeta** (el puente nativo ya queda registrado automáticamente en Chrome, Edge y Brave).
+2. En tu navegador ve a `chrome://extensions` o `edge://extensions` (o `brave://extensions`) y activa **Modo desarrollador**.
+3. Pulsa **Cargar descomprimida** y selecciona la carpeta `browser-extension` que se abrió.
 
 ## Estructura del repositorio
 
