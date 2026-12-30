@@ -1,0 +1,75 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Archiva",
+  "version": "0.1.0",
+  "identifier": "com.archiva.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Archiva",
+        "url": "index.html#/main",
+        "width": 960,
+        "height": 660,
+        "minWidth": 780,
+        "minHeight": 540,
+        "center": true,
+        "visible": true,
+        "resizable": true
+      },
+      {
+        "label": "popup",
+        "title": "Archiva — Nueva descarga",
+        "url": "index.html#/popup",
+        "width": 424,
+        "height": 264,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "shadow": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "languages": ["Spanish", "English"],
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBMDgwRUFCOTdCRDkxNjMKUldSamtiMlhxdzRJMmdMWVphVFVpem1KUUlmN2NIUUtnYmlnRDluNTZ5UzFHZ3dWSy9CK09yMy8K",
+      "endpoints": [
+        "https://github.com/eliecer-code/archiva/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

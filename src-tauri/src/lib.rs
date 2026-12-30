@@ -1,0 +1,654 @@
+mod classifier;
+mod config;
+mod models;
+mod organizer;
+mod watcher;
+
+use chrono::Local;
+use config::{
+    compute_stats, load_config, load_history, record_recent_custom_dir, save_config, save_history,
+};
+use models::{
+    AppConfig, AppSnapshot, HistoryEntry, MoveResult, OrganizeReport, PendingDownload,
+};
+use organizer::{build_history_entry, move_file_safely, organize_all_in_watch_dir, undo_move};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use uuid::Uuid;
+use watcher::WatcherService;
+
+pub const STATE_UPDATED_EVENT: &str = "archiva:state-updated";
+pub const POPUP_WIDTH_LOGICAL: f64 = 424.0;
+pub const POPUP_HEIGHT_LOGICAL: f64 = 264.0;
+pub const POPUP_MARGIN_LOGICAL: f64 = 16.0;
+
+pub struct AppState {
+    pub config: Mutex<AppConfig>,
+    pub pending: Mutex<Vec<PendingDownload>>,
+    pub history: Mutex<Vec<HistoryEntry>>,
+    pub watcher: Mutex<WatcherService>,
+}
+
+fn build_snapshot(state: &AppState) -> AppSnapshot {
+    let config = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| config::default_config());
+    let pending_downloads = state
+        .pending
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let history = state
+        .history
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let stats = compute_stats(&history);
+
+    AppSnapshot {
+        config,
+        pending_downloads,
+        history,
+        stats,
+    }
+}
+
+pub fn emit_state_updated(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let snapshot = build_snapshot(&state);
+    let _ = app.emit(STATE_UPDATED_EVENT, snapshot);
+}
+
+pub fn show_and_position_popup(app: &AppHandle) {
+    let Some(popup) = app.get_webview_window("popup") else {
+        return;
+    };
+
+    if let Ok(Some(monitor)) = popup.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let work = monitor.work_area();
+        let w = (POPUP_WIDTH_LOGICAL * scale).round() as i32;
+        let h = (POPUP_HEIGHT_LOGICAL * scale).round() as i32;
+        let margin = (POPUP_MARGIN_LOGICAL * scale).round() as i32;
+
+        let x = work.position.x + work.size.width as i32 - w - margin;
+        let y = work.position.y + work.size.height as i32 - h - margin;
+
+        let _ = popup.set_position(PhysicalPosition::new(x, y));
+    }
+
+    let _ = popup.show();
+    let _ = popup.set_always_on_top(true);
+}
+
+fn reveal_main_window(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+}
+
+fn update_tray_toggle_label(app: &AppHandle, enabled: bool) {
+    if let Some(tray) = app.tray_by_id("archiva-tray") {
+        let tooltip = if enabled {
+            "Archiva — Vigilando Descargas"
+        } else {
+            "Archiva — En pausa"
+        };
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
+#[tauri::command]
+fn get_snapshot(state: State<AppState>) -> AppSnapshot {
+    build_snapshot(&state)
+}
+
+#[tauri::command]
+fn confirm_pending_move(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    custom_dest_dir: Option<String>,
+) -> Result<MoveResult, String> {
+    let item = {
+        let mut pending = state
+            .pending
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?;
+        let Some(pos) = pending.iter().position(|p| p.id == id) else {
+            return Err("La descarga ya fue procesada o descartada.".to_string());
+        };
+        pending.remove(pos)
+    };
+
+    if item.is_preview {
+        let folder_name = custom_dest_dir
+            .as_deref()
+            .and_then(|d| Path::new(d).file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| item.suggested_folder_name.clone());
+        let dest_path = custom_dest_dir
+            .as_deref()
+            .map(|d| Path::new(d).join(&item.file_name).to_string_lossy().to_string())
+            .unwrap_or_else(|| {
+                Path::new(&item.suggested_dest_dir)
+                    .join(&item.file_name)
+                    .to_string_lossy()
+                    .to_string()
+            });
+
+        emit_state_updated(&app);
+        return Ok(MoveResult {
+            entry: None,
+            is_preview: true,
+            folder_name,
+            dest_path,
+        });
+    }
+
+    let source_path = PathBuf::from(&item.source_path);
+    let was_custom = custom_dest_dir.is_some();
+    let dest_dir = custom_dest_dir
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(&item.suggested_dest_dir));
+
+    let folder_name = dest_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| item.suggested_folder_name.clone());
+
+    if let Ok(watcher) = state.watcher.lock() {
+        watcher.ignore_temporarily(&source_path);
+    }
+
+    let (final_dest, created_folder) = match move_file_safely(&source_path, &dest_dir) {
+        Ok(res) => res,
+        Err(err) => {
+            // Re-emit updated queue and surface error clearly
+            emit_state_updated(&app);
+            return Err(err.to_string());
+        }
+    };
+
+    if was_custom {
+        if let Ok(mut cfg) = state.config.lock() {
+            record_recent_custom_dir(&mut cfg, &dest_dir.to_string_lossy());
+            let _ = save_config(&cfg);
+        }
+    }
+
+    let entry = build_history_entry(
+        &source_path,
+        &final_dest,
+        &item.extension,
+        item.size_bytes,
+        &folder_name,
+        was_custom,
+        created_folder,
+        &item.color_token,
+    );
+
+    if let Ok(mut history) = state.history.lock() {
+        history.insert(0, entry.clone());
+        history.truncate(config::MAX_HISTORY_ENTRIES);
+        let _ = save_history(&history);
+    }
+
+    emit_state_updated(&app);
+
+    Ok(MoveResult {
+        entry: Some(entry),
+        is_preview: false,
+        folder_name,
+        dest_path: final_dest.to_string_lossy().to_string(),
+    })
+}
+
+#[tauri::command]
+fn dismiss_pending(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    let removed = {
+        let mut pending = state
+            .pending
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?;
+        pending
+            .iter()
+            .position(|p| p.id == id)
+            .map(|pos| pending.remove(pos))
+    };
+
+    if let Some(item) = removed {
+        if !item.is_preview {
+            if let Ok(watcher) = state.watcher.lock() {
+                watcher.ignore_temporarily(Path::new(&item.source_path));
+            }
+        }
+    }
+
+    let is_empty = state
+        .pending
+        .lock()
+        .map(|p| p.is_empty())
+        .unwrap_or(true);
+    if is_empty {
+        if let Some(popup) = app.get_webview_window("popup") {
+            let _ = popup.hide();
+        }
+    }
+
+    emit_state_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn undo_history_entry(
+    app: AppHandle,
+    state: State<AppState>,
+    history_id: String,
+) -> Result<String, String> {
+    let entry = {
+        let history = state
+            .history
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?;
+        history
+            .iter()
+            .find(|e| e.id == history_id)
+            .cloned()
+            .ok_or_else(|| "Registro no encontrado".to_string())?
+    };
+
+    if entry.undone {
+        return Err("Este movimiento ya fue deshecho.".to_string());
+    }
+
+    // Prevent the watcher from re-triggering when the file returns to Downloads
+    if let Ok(watcher) = state.watcher.lock() {
+        watcher.ignore_temporarily(Path::new(&entry.source_path));
+        if let Some(parent) = Path::new(&entry.source_path).parent() {
+            watcher.ignore_temporarily(&parent.join(&entry.file_name));
+        }
+    }
+
+    let restored = undo_move(&entry).map_err(|e| e.to_string())?;
+
+    if let Ok(mut history) = state.history.lock() {
+        if let Some(target) = history.iter_mut().find(|e| e.id == history_id) {
+            target.undone = true;
+        }
+        let _ = save_history(&history);
+    }
+
+    emit_state_updated(&app);
+    Ok(restored.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn update_config(
+    app: AppHandle,
+    state: State<AppState>,
+    config: AppConfig,
+) -> Result<AppConfig, String> {
+    let mut sanitized = config;
+    sanitized.countdown_seconds = sanitized.countdown_seconds.clamp(2, 60);
+
+    // Sync autostart with OS
+    let autostart_mgr = app.autolaunch();
+    if sanitized.autostart_enabled {
+        let _ = autostart_mgr.enable();
+    } else {
+        let _ = autostart_mgr.disable();
+    }
+
+    save_config(&sanitized).map_err(|e| e.to_string())?;
+
+    let new_watch_dir = PathBuf::from(&sanitized.watch_dir);
+    let enabled = sanitized.watch_enabled;
+
+    {
+        let mut cfg_guard = state
+            .config
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?;
+        *cfg_guard = sanitized.clone();
+    }
+
+    if let Ok(mut watcher) = state.watcher.lock() {
+        let _ = watcher.start_watching(app.clone(), new_watch_dir);
+    }
+
+    update_tray_toggle_label(&app, enabled);
+    emit_state_updated(&app);
+    Ok(sanitized)
+}
+
+#[tauri::command]
+fn toggle_watcher(
+    app: AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?;
+        cfg.watch_enabled = enabled;
+        save_config(&cfg).map_err(|e| e.to_string())?;
+    }
+    update_tray_toggle_label(&app, enabled);
+    emit_state_updated(&app);
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn organize_all_now(
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<OrganizeReport, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+
+    let entries = organize_all_in_watch_dir(&cfg).map_err(|e| e.to_string())?;
+    let moved_count = entries.len();
+    let created_folders = entries.iter().filter(|e| e.created_folder).count();
+
+    if !entries.is_empty() {
+        if let Ok(mut history) = state.history.lock() {
+            for e in entries.iter().rev() {
+                history.insert(0, e.clone());
+            }
+            history.truncate(config::MAX_HISTORY_ENTRIES);
+            let _ = save_history(&history);
+        }
+    }
+
+    emit_state_updated(&app);
+
+    Ok(OrganizeReport {
+        moved_count,
+        created_folders,
+        entries,
+    })
+}
+
+#[tauri::command]
+fn trigger_test_popup(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    let watch_dir = state
+        .config
+        .lock()
+        .map(|c| c.watch_dir.clone())
+        .unwrap_or_else(|_| config::default_watch_dir());
+
+    let folder_name = "Documentos PDF".to_string();
+    let suggested_dest_dir = Path::new(&watch_dir).join(&folder_name);
+    let preview = PendingDownload {
+        id: format!("preview-{}", Uuid::new_v4()),
+        file_name: "Propuesta_Proyecto_2026.pdf".to_string(),
+        source_path: Path::new(&watch_dir)
+            .join("Propuesta_Proyecto_2026.pdf")
+            .to_string_lossy()
+            .to_string(),
+        extension: "pdf".to_string(),
+        size_bytes: 2_480_000,
+        suggested_folder_name: folder_name,
+        suggested_dest_dir: suggested_dest_dir.to_string_lossy().to_string(),
+        will_create_folder: !suggested_dest_dir.exists(),
+        detected_at: Local::now().to_rfc3339(),
+        is_preview: true,
+        color_token: "pdf".to_string(),
+    };
+
+    if let Ok(mut pending) = state.pending.lock() {
+        pending.push(preview);
+    }
+
+    emit_state_updated(&app);
+    show_and_position_popup(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    let folder = if target.is_file() {
+        target.parent().map(|p| p.to_path_buf()).unwrap_or(target)
+    } else {
+        target
+    };
+    if !folder.exists() {
+        return Err("La carpeta no existe.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&folder)
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir el Explorador: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Función disponible solo en Windows.".to_string())
+    }
+}
+
+#[tauri::command]
+fn reveal_file(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return open_folder(
+            target
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(path),
+        );
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg("/select,")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir el Explorador: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Función disponible solo en Windows.".to_string())
+    }
+}
+
+#[tauri::command]
+fn hide_popup(app: AppHandle) {
+    if let Some(popup) = app.get_webview_window("popup") {
+        let _ = popup.hide();
+    }
+}
+
+#[tauri::command]
+fn show_main_window(app: AppHandle) {
+    reveal_main_window(&app);
+}
+
+pub fn run() {
+    let loaded_config = load_config();
+    let loaded_history = load_history();
+
+    let app_state = AppState {
+        config: Mutex::new(loaded_config.clone()),
+        pending: Mutex::new(Vec::new()),
+        history: Mutex::new(loaded_history),
+        watcher: Mutex::new(WatcherService::new()),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            reveal_main_window(app);
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
+        .manage(app_state)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+
+            // Sync autostart toggle state from OS on launch
+            let autostart_real = handle.autolaunch().is_enabled().unwrap_or(false);
+            if let Ok(mut cfg) = handle.state::<AppState>().config.lock() {
+                cfg.autostart_enabled = autostart_real;
+            }
+
+            // Build system tray menu
+            let open_item =
+                MenuItem::with_id(&handle, "open", "Abrir Archiva", true, None::<&str>)?;
+            let toggle_item = MenuItem::with_id(
+                &handle,
+                "toggle",
+                "Pausar / Reanudar vigilancia",
+                true,
+                None::<&str>,
+            )?;
+            let organize_item = MenuItem::with_id(
+                &handle,
+                "organize",
+                "Organizar Descargas ahora",
+                true,
+                None::<&str>,
+            )?;
+            let sep = PredefinedMenuItem::separator(&handle)?;
+            let quit_item = MenuItem::with_id(&handle, "quit", "Salir", true, None::<&str>)?;
+
+            let tray_menu = Menu::with_items(
+                &handle,
+                &[&open_item, &toggle_item, &organize_item, &sep, &quit_item],
+            )?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("archiva-tray")
+                .menu(&tray_menu)
+                .tooltip(if loaded_config.watch_enabled {
+                    "Archiva — Vigilando Descargas"
+                } else {
+                    "Archiva — En pausa"
+                })
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => reveal_main_window(app),
+                    "toggle" => {
+                        let state = app.state::<AppState>();
+                        let next = state
+                            .config
+                            .lock()
+                            .map(|c| !c.watch_enabled)
+                            .unwrap_or(true);
+                        if let Ok(mut cfg) = state.config.lock() {
+                            cfg.watch_enabled = next;
+                            let _ = save_config(&cfg);
+                        }
+                        update_tray_toggle_label(app, next);
+                        emit_state_updated(app);
+                    }
+                    "organize" => {
+                        let state = app.state::<AppState>();
+                        if let Ok(cfg) = state.config.lock().map(|g| g.clone()) {
+                            if let Ok(entries) = organize_all_in_watch_dir(&cfg) {
+                                if !entries.is_empty() {
+                                    if let Ok(mut history) = state.history.lock() {
+                                        for e in entries.iter().rev() {
+                                            history.insert(0, e.clone());
+                                        }
+                                        history.truncate(config::MAX_HISTORY_ENTRIES);
+                                        let _ = save_history(&history);
+                                    }
+                                }
+                            }
+                        }
+                        emit_state_updated(app);
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        reveal_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder.build(app)?;
+
+            // Start watching Downloads directory
+            let watch_dir = PathBuf::from(&loaded_config.watch_dir);
+            if let Ok(mut watcher) = handle.state::<AppState>().watcher.lock() {
+                let _ = watcher.start_watching(handle.clone(), watch_dir);
+            }
+
+            // Hide main window if launched with --minimized (autostart)
+            let launched_minimized = std::env::args().any(|a| a == "--minimized");
+            if launched_minimized {
+                if let Some(main) = handle.get_webview_window("main") {
+                    let _ = main.hide();
+                }
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let minimize = window
+                        .app_handle()
+                        .state::<AppState>()
+                        .config
+                        .lock()
+                        .map(|c| c.minimize_to_tray)
+                        .unwrap_or(true);
+                    if minimize {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            confirm_pending_move,
+            dismiss_pending,
+            undo_history_entry,
+            update_config,
+            toggle_watcher,
+            organize_all_now,
+            trigger_test_popup,
+            open_folder,
+            reveal_file,
+            hide_popup,
+            show_main_window,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error al iniciar Archiva");
+}
