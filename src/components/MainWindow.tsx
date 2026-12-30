@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -8,6 +8,7 @@ import {
   BellOff,
   CheckCircle2,
   Download,
+  ExternalLink,
   FolderCog,
   FolderOpen,
   FolderSync,
@@ -38,6 +39,7 @@ import type {
   HistoryEntry,
   MainTab,
   OrganizeReport,
+  OrganizedFileHit,
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
 import { RoutePill } from "./RoutePill";
@@ -95,6 +97,11 @@ export function MainWindow() {
   const [forceUpdateDialog, setForceUpdateDialog] = useState(false);
   const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
 
+  // Organized-folder disk search state (Actividad bar)
+  const [folderHits, setFolderHits] = useState<OrganizedFileHit[]>([]);
+  const [searchingFolders, setSearchingFolders] = useState(false);
+  const folderSearchReqRef = useRef(0);
+
   const loadSnapshot = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
@@ -149,6 +156,36 @@ export function MainWindow() {
     const t = window.setTimeout(() => setNotice(null), 4800);
     return () => window.clearTimeout(t);
   }, [notice]);
+
+  // Search real organized folders when user types in Actividad search bar
+  useEffect(() => {
+    const q = search.trim();
+    if (!q || !isTauriRuntime()) {
+      setFolderHits([]);
+      setSearchingFolders(false);
+      return;
+    }
+
+    const reqId = ++folderSearchReqRef.current;
+    setSearchingFolders(true);
+    const timer = window.setTimeout(() => {
+      invoke<OrganizedFileHit[]>("search_organized_files", { query: q, limit: 40 })
+        .then((hits) => {
+          if (folderSearchReqRef.current === reqId) {
+            setFolderHits(hits);
+            setSearchingFolders(false);
+          }
+        })
+        .catch(() => {
+          if (folderSearchReqRef.current === reqId) {
+            setFolderHits([]);
+            setSearchingFolders(false);
+          }
+        });
+    }, 75);
+
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   const config = snapshot?.config ?? null;
   const updater = useUpdater(Boolean(config?.auto_check_updates));
@@ -301,6 +338,28 @@ export function MainWindow() {
       setNotice({
         tone: "error",
         text: typeof err === "string" ? err : "No se pudo abrir la ubicación.",
+      });
+    }
+  };
+
+  const handleOpenDiskFile = async (path: string) => {
+    try {
+      await invoke("open_file_default", { path });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: typeof err === "string" ? err : "No se pudo abrir el archivo.",
+      });
+    }
+  };
+
+  const handleRevealDiskFile = async (path: string) => {
+    try {
+      await invoke("reveal_file", { path });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: typeof err === "string" ? err : "No se pudo abrir la carpeta.",
       });
     }
   };
@@ -700,7 +759,7 @@ export function MainWindow() {
                     <input
                       type="search"
                       className="input"
-                      placeholder="Buscar por archivo, extensión o carpeta…"
+                      placeholder="Buscar en carpetas organizadas y actividad…"
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                     />
@@ -732,6 +791,76 @@ export function MainWindow() {
                     </button>
                   </div>
                 </div>
+
+                {search.trim().length > 0 && (
+                  <section className="surface-panel" aria-label="Archivos en carpetas organizadas">
+                    <div className="panel-head">
+                      <span className="panel-head-title">En tus carpetas organizadas</span>
+                      <span className="panel-head-meta">
+                        {searchingFolders
+                          ? "Buscando…"
+                          : `${folderHits.length} ${folderHits.length === 1 ? "archivo" : "archivos"}`}
+                      </span>
+                    </div>
+
+                    {!searchingFolders && folderHits.length === 0 ? (
+                      <div className="empty-state">
+                        <p className="empty-desc">
+                          No se encontraron archivos con “{search.trim()}” dentro de tus carpetas
+                          organizadas.
+                        </p>
+                      </div>
+                    ) : (
+                      <div>
+                        {folderHits.map((hit) => (
+                          <div key={hit.full_path} className="activity-row">
+                            <div className="file-cell">
+                              <CategoryBadge colorToken={hit.color_token} />
+                              <div className="file-meta">
+                                <span className="file-name" title={hit.full_path}>
+                                  {hit.file_name}
+                                </span>
+                                <span className="file-sub">
+                                  <span>{formatBytes(hit.size_bytes)}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{formatTime(hit.modified_at)}</span>
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="activity-route-col">
+                              <RoutePill
+                                origin={activeWatchOrigin}
+                                destination={hit.relative_folder}
+                              />
+                            </div>
+
+                            <div className="row-actions">
+                              <button
+                                type="button"
+                                className="btn btn-quiet btn-sm"
+                                onClick={() => void handleRevealDiskFile(hit.full_path)}
+                                title="Mostrar en el Explorador"
+                              >
+                                <FolderOpen size={13} strokeWidth={1.85} />
+                                Carpeta
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => void handleOpenDiskFile(hit.full_path)}
+                                title="Abrir archivo"
+                              >
+                                <ExternalLink size={12} strokeWidth={1.9} />
+                                Abrir
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
 
                 <section className="surface-panel" aria-label="Historial de archivos">
                   <div className="panel-head">

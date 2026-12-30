@@ -13,6 +13,7 @@ Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.
 - **Búsqueda rápida instantánea (`Ctrl+K` / atajo global `Ctrl+Shift+A`):** paleta sin animaciones para buscar y abrir archivos archivados, descargas o reglas en segundos.
 - **Aviso automático de actualizaciones con novedades (`UpdateDialog`):** cuando hay una nueva versión publicada, se abre un diálogo con las notas reales extraídas de `CHANGELOG.md`, barra de progreso y botón **Actualizar y reiniciar**.
 - **Recorrido inicial con vista previa real (`OnboardingFlow`):** al instalar Archiva por primera vez, muestra exactamente cuántos archivos sueltos hay en `Descargas`, qué carpetas se crearán y permite organizarlos en 1 clic u omitirlo (también repetible desde **Preferencias → Ver recorrido**).
+- **Búsqueda real en carpetas organizadas (`search.rs`):** tanto la búsqueda rápida (`Ctrl+K` / `Ctrl+Shift+A`) como la barra de búsqueda de **Actividad** ahora recorren en disco todas tus carpetas y subcarpetas organizadas (incluyendo subcarpetas mensuales `AAAA-MM` y carpetas personalizadas recientes), ignorando acentos y archivos temporales, con botones directos para **Abrir** archivo, **Mostrar carpeta** o **Copiar ruta**.
 
 ## [0.1.0] - 2026-12-30
 

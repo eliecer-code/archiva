@@ -3,6 +3,7 @@ mod config;
 mod downloader;
 mod models;
 mod organizer;
+mod search;
 mod smart;
 mod watcher;
 
@@ -13,7 +14,7 @@ use config::{
 use downloader::{CompletedDownload, DownloadManager, OnCompleteCallback, OnUpdateCallback};
 use models::{
     AppConfig, AppSnapshot, DownloadTaskSnapshot, HistoryEntry, MoveResult, OrganizePreview,
-    OrganizeReport, PendingDownload,
+    OrganizeReport, OrganizedFileHit, PendingDownload,
 };
 use organizer::{
     build_history_entry, move_file_safely_named, organize_all_in_watch_dir,
@@ -615,6 +616,43 @@ fn trigger_test_popup(app: AppHandle, state: State<AppState>) -> Result<(), Stri
 }
 
 #[tauri::command]
+async fn search_organized_files(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<OrganizedFileHit>, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+    let max_items = limit.unwrap_or(25).clamp(1, 100);
+    tokio::task::spawn_blocking(move || search::search_organized_files(&cfg, &query, max_items))
+        .await
+        .map_err(|e| format!("Error al buscar archivos: {}", e))
+}
+
+#[tauri::command]
+fn open_file_default(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Err("El archivo ya no existe en esa ubicación.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir el archivo: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Función disponible solo en Windows.".to_string())
+    }
+}
+
+#[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let target = PathBuf::from(&path);
     let folder = if target.is_file() {
@@ -886,6 +924,8 @@ pub fn run() {
             cancel_download,
             retry_download,
             remove_download_record,
+            search_organized_files,
+            open_file_default,
             open_folder,
             reveal_file,
             hide_popup,

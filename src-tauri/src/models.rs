@@ -168,6 +168,17 @@ pub struct OrganizePreview {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizedFileHit {
+    pub file_name: String,
+    pub extension: String,
+    pub full_path: String,
+    pub relative_folder: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub color_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveResult {
     pub entry: Option<HistoryEntry>,
     pub is_preview: bool,

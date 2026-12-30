@@ -5,12 +5,19 @@ import {
   Copy,
   CornerDownLeft,
   Download,
+  ExternalLink,
   FolderCog,
+  FolderOpen,
   Search,
   X,
 } from "lucide-react";
-import { formatBytes } from "../lib/format";
-import type { CategoryRule, DownloadTaskSnapshot, HistoryEntry } from "../types";
+import { formatBytes, formatTime, isTauriRuntime } from "../lib/format";
+import type {
+  CategoryRule,
+  DownloadTaskSnapshot,
+  HistoryEntry,
+  OrganizedFileHit,
+} from "../types";
 import { CategoryBadge } from "./CategoryBadge";
 
 interface QuickSearchProps {
@@ -23,6 +30,11 @@ interface QuickSearchProps {
 }
 
 type SearchItem =
+  | {
+      kind: "file";
+      key: string;
+      file: OrganizedFileHit;
+    }
   | {
       kind: "history";
       key: string;
@@ -52,10 +64,13 @@ export function QuickSearch({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [organizedHits, setOrganizedHits] = useState<OrganizedFileHit[]>([]);
+  const [searchingDisk, setSearchingDisk] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const copyTimerRef = useRef<number | null>(null);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     if (!open) return;
@@ -72,11 +87,55 @@ export function QuickSearch({
     };
   }, [open]);
 
+  // Query real files inside all organized folders on disk
+  useEffect(() => {
+    if (!open || !isTauriRuntime()) {
+      setOrganizedHits([]);
+      setSearchingDisk(false);
+      return;
+    }
+
+    const currentReq = ++reqIdRef.current;
+    const delay = query.trim().length === 0 ? 0 : 70;
+    setSearchingDisk(true);
+
+    const timer = window.setTimeout(() => {
+      invoke<OrganizedFileHit[]>("search_organized_files", {
+        query,
+        limit: query.trim().length === 0 ? 10 : 20,
+      })
+        .then((hits) => {
+          if (reqIdRef.current === currentReq) {
+            setOrganizedHits(hits);
+            setSearchingDisk(false);
+          }
+        })
+        .catch(() => {
+          if (reqIdRef.current === currentReq) {
+            setOrganizedHits([]);
+            setSearchingDisk(false);
+          }
+        });
+    }, delay);
+
+    return () => window.clearTimeout(timer);
+  }, [open, query]);
+
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
 
+    const matchedFiles: SearchItem[] = organizedHits.map((file) => ({
+      kind: "file",
+      key: `file:${file.full_path.toLowerCase()}`,
+      file,
+    }));
+
+    const seenDiskPaths = new Set(organizedHits.map((h) => h.full_path.toLowerCase()));
+
     const matchedHistory = history
       .filter((entry) => {
+        const target = (entry.undone ? entry.source_path : entry.dest_path).toLowerCase();
+        if (seenDiskPaths.has(target)) return false;
         if (!q) return true;
         return (
           entry.file_name.toLowerCase().includes(q) ||
@@ -84,7 +143,7 @@ export function QuickSearch({
           entry.extension.toLowerCase().includes(q)
         );
       })
-      .slice(0, q ? 8 : 5)
+      .slice(0, q ? 6 : 3)
       .map<SearchItem>((entry) => ({
         kind: "history",
         key: `history:${entry.id}`,
@@ -94,6 +153,9 @@ export function QuickSearch({
 
     const matchedDownloads = downloads
       .filter((task) => {
+        if (task.final_path && seenDiskPaths.has(task.final_path.toLowerCase())) {
+          return false;
+        }
         if (!q) return true;
         return (
           task.file_name.toLowerCase().includes(q) ||
@@ -101,7 +163,7 @@ export function QuickSearch({
           task.folder_name.toLowerCase().includes(q)
         );
       })
-      .slice(0, q ? 6 : 3)
+      .slice(0, q ? 5 : 2)
       .map<SearchItem>((task) => ({
         kind: "download",
         key: `download:${task.id}`,
@@ -120,18 +182,19 @@ export function QuickSearch({
           rule.keywords.some((kw) => kw.toLowerCase().includes(q))
         );
       })
-      .slice(0, q ? 6 : 4)
+      .slice(0, q ? 5 : 3)
       .map<SearchItem>((rule) => ({
         kind: "rule",
         key: `rule:${rule.id}`,
         rule,
       }));
 
-    return { matchedHistory, matchedDownloads, matchedRules };
-  }, [query, history, downloads, rules]);
+    return { matchedFiles, matchedHistory, matchedDownloads, matchedRules };
+  }, [query, organizedHits, history, downloads, rules]);
 
   const flatItems = useMemo<SearchItem[]>(
     () => [
+      ...groups.matchedFiles,
       ...groups.matchedHistory,
       ...groups.matchedDownloads,
       ...groups.matchedRules,
@@ -155,6 +218,16 @@ export function QuickSearch({
 
   const executeItem = useCallback(
     async (item: SearchItem) => {
+      if (item.kind === "file") {
+        try {
+          await invoke("reveal_file", { path: item.file.full_path });
+        } catch {
+          // ignore reveal failures in quick palette
+        }
+        onClose();
+        return;
+      }
+
       if (item.kind === "history") {
         try {
           await invoke("reveal_file", { path: item.targetPath });
@@ -181,6 +254,18 @@ export function QuickSearch({
       onClose();
     },
     [onClose, onSelectRule]
+  );
+
+  const handleOpenFileDirect = useCallback(
+    async (path: string) => {
+      try {
+        await invoke("open_file_default", { path });
+      } catch {
+        // ignore
+      }
+      onClose();
+    },
+    [onClose]
   );
 
   const handleCopy = useCallback(async (key: string, text: string) => {
@@ -247,6 +332,72 @@ export function QuickSearch({
           const idx = runningIndex++;
           const isActive = idx === activeIndex;
           const isCopied = copiedKey === item.key;
+
+          if (item.kind === "file") {
+            return (
+              <div
+                key={item.key}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
+                role="option"
+                aria-selected={isActive}
+                className="qs-row"
+                data-active={isActive}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => void executeItem(item)}
+              >
+                <CategoryBadge colorToken={item.file.color_token} />
+                <div className="qs-row-copy">
+                  <span className="qs-row-title">{item.file.file_name}</span>
+                  <span className="qs-row-meta">
+                    {item.file.relative_folder} · {formatBytes(item.file.size_bytes)} ·{" "}
+                    {formatTime(item.file.modified_at)}
+                  </span>
+                </div>
+                <div className="qs-row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-sm qs-copy-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleOpenFileDirect(item.file.full_path);
+                    }}
+                    title="Abrir archivo"
+                  >
+                    <ExternalLink size={12} strokeWidth={1.85} />
+                    <span>Abrir</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-sm qs-copy-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void executeItem(item);
+                    }}
+                    title="Mostrar en carpeta"
+                  >
+                    <FolderOpen size={12} strokeWidth={1.85} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-sm qs-copy-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleCopy(item.key, item.file.full_path);
+                    }}
+                    title="Copiar ruta"
+                  >
+                    {isCopied ? (
+                      <Check size={12} strokeWidth={2} />
+                    ) : (
+                      <Copy size={12} strokeWidth={1.75} />
+                    )}
+                  </button>
+                </div>
+              </div>
+            );
+          }
 
           if (item.kind === "history") {
             return (
@@ -409,8 +560,8 @@ export function QuickSearch({
             className="qs-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar archivos archivados, descargas o reglas…"
-            aria-label="Buscar archivos archivados, descargas o reglas"
+            placeholder="Buscar archivos en carpetas organizadas, descargas o reglas…"
+            aria-label="Buscar archivos en carpetas organizadas, descargas o reglas"
             autoComplete="off"
             spellCheck={false}
           />
@@ -432,13 +583,16 @@ export function QuickSearch({
         <div className="qs-results" role="listbox" aria-label="Resultados de búsqueda">
           {flatItems.length === 0 ? (
             <div className="qs-empty">
-              {query.trim()
-                ? `Sin coincidencias para “${query.trim()}”.`
-                : "Todavía no hay archivos, descargas ni reglas para mostrar."}
+              {searchingDisk
+                ? "Buscando en tus carpetas organizadas…"
+                : query.trim()
+                  ? `Sin coincidencias para “${query.trim()}”.`
+                  : "Todavía no hay archivos en tus carpetas organizadas."}
             </div>
           ) : (
             <>
-              {renderSection("Archivos archivados", groups.matchedHistory)}
+              {renderSection("Carpetas organizadas", groups.matchedFiles)}
+              {renderSection("Movimientos recientes", groups.matchedHistory)}
               {renderSection("Descargas", groups.matchedDownloads)}
               {renderSection("Reglas", groups.matchedRules)}
             </>
@@ -453,7 +607,7 @@ export function QuickSearch({
           </span>
           <span className="qs-footer-hint">
             <kbd className="kbd">Enter</kbd>
-            <span>Abrir</span>
+            <span>Mostrar carpeta</span>
           </span>
           <span className="qs-footer-hint">
             <kbd className="kbd">Esc</kbd>

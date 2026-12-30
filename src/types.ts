@@ -126,6 +126,16 @@ export interface OrganizePreview {
   groups: FolderPreviewGroup[];
 }
 
+export interface OrganizedFileHit {
+  file_name: string;
+  extension: string;
+  full_path: string;
+  relative_folder: string;
+  size_bytes: number;
+  modified_at: string;
+  color_token: string;
+}
+
 export interface MoveResult {
   entry: HistoryEntry | null;
   is_preview: boolean;
