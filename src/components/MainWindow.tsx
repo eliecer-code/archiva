@@ -46,6 +46,7 @@ import type {
 import { CategoryBadge } from "./CategoryBadge";
 import { RoutePill } from "./RoutePill";
 import { DownloadsView } from "./DownloadsView";
+import { SearchView } from "./SearchView";
 import { QuickSearch } from "./QuickSearch";
 import { UpdateDialog } from "./UpdateDialog";
 import { OnboardingFlow } from "./OnboardingFlow";
@@ -548,6 +549,10 @@ export function MainWindow() {
         ? `Vigilando ${compactPath(config.watch_dir, 60)}`
         : "Cargando carpeta vigilada…",
     },
+    search: {
+      title: "Buscador rápido",
+      subtitle: "Busca al instante en Descargas o en cualquier carpeta de Windows con índice en memoria.",
+    },
     downloads: {
       title: "Descargas aceleradas",
       subtitle:
@@ -623,6 +628,21 @@ export function MainWindow() {
               <span>Actividad</span>
             </span>
             <span className="nav-count">{stats.total_organized}</span>
+          </button>
+
+          <button
+            type="button"
+            className="nav-item"
+            data-active={activeTab === "search"}
+            onClick={() => setActiveTab("search")}
+          >
+            <span className="nav-item-left">
+              <Search size={16} strokeWidth={1.85} />
+              <span>Buscador</span>
+            </span>
+            {(config?.search_roots.length ?? 0) > 0 && (
+              <span className="nav-count">{(config?.search_roots.length ?? 0) + 1}</span>
+            )}
           </button>
 
           <button
@@ -1019,6 +1039,17 @@ export function MainWindow() {
                   )}
                 </section>
               </>
+            )}
+
+            {activeTab === "search" && (
+              <SearchView
+                config={config}
+                onSaveSearchRoots={async (roots) => {
+                  if (!config) return;
+                  await saveConfig({ ...config, search_roots: roots });
+                }}
+                onNotice={(tone, text) => setNotice({ tone, text })}
+              />
             )}
 
             {activeTab === "downloads" && config && (
@@ -1576,6 +1607,8 @@ export function MainWindow() {
       <QuickSearch
         open={quickSearchOpen}
         onClose={() => setQuickSearchOpen(false)}
+        watchDir={config?.watch_dir ?? ""}
+        searchRoots={config?.search_roots ?? []}
         history={history}
         downloads={downloads}
         rules={config?.rules ?? []}

@@ -1,28 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Check,
   Copy,
   CornerDownLeft,
   Download,
   ExternalLink,
+  Folder,
   FolderCog,
   FolderOpen,
+  FolderPlus,
   Search,
   X,
 } from "lucide-react";
-import { formatBytes, formatTime, isTauriRuntime } from "../lib/format";
+import { baseFolderName, formatBytes, formatTime, isTauriRuntime } from "../lib/format";
 import type {
   CategoryRule,
   DownloadTaskSnapshot,
+  FastSearchHit,
+  FastSearchResponse,
   HistoryEntry,
-  OrganizedFileHit,
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
 
 interface QuickSearchProps {
   open: boolean;
   onClose: () => void;
+  watchDir: string;
+  searchRoots: string[];
   history: HistoryEntry[];
   downloads: DownloadTaskSnapshot[];
   rules: CategoryRule[];
@@ -33,7 +39,7 @@ type SearchItem =
   | {
       kind: "file";
       key: string;
-      file: OrganizedFileHit;
+      file: FastSearchHit;
     }
   | {
       kind: "history";
@@ -53,9 +59,19 @@ type SearchItem =
       rule: CategoryRule;
     };
 
+type QuickScope = "watch" | "custom" | "all";
+
+const NUMBER_FMT = new Intl.NumberFormat("es");
+
+function normalizePathKey(p: string): string {
+  return p.trim().replace(/[\\/]+$/, "").toLowerCase();
+}
+
 export function QuickSearch({
   open,
   onClose,
+  watchDir,
+  searchRoots,
   history,
   downloads,
   rules,
@@ -64,7 +80,10 @@ export function QuickSearch({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [organizedHits, setOrganizedHits] = useState<OrganizedFileHit[]>([]);
+  const [scopeMode, setScopeMode] = useState<QuickScope>("watch");
+  const [customRoot, setCustomRoot] = useState<string | null>(null);
+
+  const [diskResponse, setDiskResponse] = useState<FastSearchResponse | null>(null);
   const [searchingDisk, setSearchingDisk] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -87,53 +106,84 @@ export function QuickSearch({
     };
   }, [open]);
 
-  // Query real files inside all organized folders on disk
+  const targetRoots = useMemo<string[]>(() => {
+    if (scopeMode === "custom" && customRoot) {
+      return [customRoot];
+    }
+    if (scopeMode === "all") {
+      const merged: string[] = [];
+      const seen = new Set<string>();
+      for (const item of [watchDir, ...searchRoots]) {
+        const clean = item.trim();
+        if (!clean) continue;
+        const key = normalizePathKey(clean);
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(clean);
+        }
+      }
+      return merged;
+    }
+    return watchDir ? [watchDir] : [];
+  }, [scopeMode, customRoot, watchDir, searchRoots]);
+
+  const isMultiRoot = targetRoots.length > 1;
+
+  // Query RAM-indexed search engine shared with SearchView
   useEffect(() => {
-    if (!open || !isTauriRuntime()) {
-      setOrganizedHits([]);
+    if (!open || !isTauriRuntime() || targetRoots.length === 0) {
+      setDiskResponse(null);
       setSearchingDisk(false);
       return;
     }
 
     const currentReq = ++reqIdRef.current;
-    const delay = query.trim().length === 0 ? 0 : 70;
+    const delay = query.trim().length === 0 ? 0 : 45;
     setSearchingDisk(true);
 
     const timer = window.setTimeout(() => {
-      invoke<OrganizedFileHit[]>("search_organized_files", {
+      invoke<FastSearchResponse>("fast_search_files", {
+        roots: targetRoots,
         query,
-        limit: query.trim().length === 0 ? 10 : 20,
+        kindFilter: "all",
+        sortBy: "relevance",
+        includeHidden: false,
+        forceReindex: false,
+        limit: query.trim().length === 0 ? 10 : 24,
       })
-        .then((hits) => {
+        .then((res) => {
           if (reqIdRef.current === currentReq) {
-            setOrganizedHits(hits);
+            setDiskResponse(res);
             setSearchingDisk(false);
           }
         })
         .catch(() => {
           if (reqIdRef.current === currentReq) {
-            setOrganizedHits([]);
+            setDiskResponse(null);
             setSearchingDisk(false);
           }
         });
     }, delay);
 
     return () => window.clearTimeout(timer);
-  }, [open, query]);
+  }, [open, query, targetRoots]);
+
+  const diskHits = diskResponse?.hits ?? [];
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
 
-    const matchedFiles: SearchItem[] = organizedHits.map((file) => ({
+    const matchedFiles: SearchItem[] = diskHits.map((file) => ({
       kind: "file",
       key: `file:${file.full_path.toLowerCase()}`,
       file,
     }));
 
-    const seenDiskPaths = new Set(organizedHits.map((h) => h.full_path.toLowerCase()));
+    const seenDiskPaths = new Set(diskHits.map((h) => h.full_path.toLowerCase()));
 
     const matchedHistory = history
       .filter((entry) => {
+        if (scopeMode === "custom") return false;
         const target = (entry.undone ? entry.source_path : entry.dest_path).toLowerCase();
         if (seenDiskPaths.has(target)) return false;
         if (!q) return true;
@@ -143,7 +193,7 @@ export function QuickSearch({
           entry.extension.toLowerCase().includes(q)
         );
       })
-      .slice(0, q ? 6 : 3)
+      .slice(0, q ? 5 : 3)
       .map<SearchItem>((entry) => ({
         kind: "history",
         key: `history:${entry.id}`,
@@ -153,6 +203,7 @@ export function QuickSearch({
 
     const matchedDownloads = downloads
       .filter((task) => {
+        if (scopeMode === "custom") return false;
         if (task.final_path && seenDiskPaths.has(task.final_path.toLowerCase())) {
           return false;
         }
@@ -173,6 +224,7 @@ export function QuickSearch({
 
     const matchedRules = rules
       .filter((rule) => {
+        if (scopeMode === "custom") return false;
         if (!q) return true;
         return (
           rule.folder_name.toLowerCase().includes(q) ||
@@ -190,7 +242,7 @@ export function QuickSearch({
       }));
 
     return { matchedFiles, matchedHistory, matchedDownloads, matchedRules };
-  }, [query, organizedHits, history, downloads, rules]);
+  }, [query, diskHits, history, downloads, rules, scopeMode]);
 
   const flatItems = useMemo<SearchItem[]>(
     () => [
@@ -204,7 +256,7 @@ export function QuickSearch({
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query]);
+  }, [query, scopeMode, customRoot]);
 
   useEffect(() => {
     if (!open || flatItems.length === 0) return;
@@ -220,9 +272,13 @@ export function QuickSearch({
     async (item: SearchItem) => {
       if (item.kind === "file") {
         try {
-          await invoke("reveal_file", { path: item.file.full_path });
+          if (item.file.is_dir) {
+            await invoke("open_folder", { path: item.file.full_path });
+          } else {
+            await invoke("open_file_default", { path: item.file.full_path });
+          }
         } catch {
-          // ignore reveal failures in quick palette
+          // ignore open failures in quick palette
         }
         onClose();
         return;
@@ -256,10 +312,10 @@ export function QuickSearch({
     [onClose, onSelectRule]
   );
 
-  const handleOpenFileDirect = useCallback(
+  const handleRevealFile = useCallback(
     async (path: string) => {
       try {
-        await invoke("open_file_default", { path });
+        await invoke("reveal_file", { path });
       } catch {
         // ignore
       }
@@ -283,6 +339,21 @@ export function QuickSearch({
       // ignore clipboard failures
     }
   }, []);
+
+  const handlePickAdHocFolder = async () => {
+    if (!isTauriRuntime()) return;
+    const selected = await openDialog({
+      directory: true,
+      multiple: false,
+      title: "Buscar en otra carpeta",
+      defaultPath: customRoot || watchDir || undefined,
+    });
+    if (typeof selected === "string" && selected.trim()) {
+      setCustomRoot(selected.trim());
+      setScopeMode("custom");
+    }
+    inputRef.current?.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -310,17 +381,33 @@ export function QuickSearch({
         const target = flatItems[activeIndex];
         if (!target) return;
         e.preventDefault();
-        void executeItem(target);
+        if (e.shiftKey && target.kind === "file") {
+          void handleRevealFile(target.file.full_path);
+        } else {
+          void executeItem(target);
+        }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, onClose, flatItems, activeIndex, executeItem]);
+  }, [open, onClose, flatItems, activeIndex, executeItem, handleRevealFile]);
 
   if (!open) return null;
 
   let runningIndex = 0;
+
+  const isCustomAdHoc =
+    Boolean(customRoot) &&
+    !searchRoots.some((r) => normalizePathKey(r) === normalizePathKey(customRoot!)) &&
+    normalizePathKey(customRoot!) !== normalizePathKey(watchDir);
+
+  const fileSectionLabel =
+    scopeMode === "custom" && customRoot
+      ? `En ${baseFolderName(customRoot)}`
+      : scopeMode === "all"
+        ? "Todas las carpetas"
+        : "Carpetas organizadas";
 
   const renderSection = (label: string, items: SearchItem[]) => {
     if (items.length === 0) return null;
@@ -334,6 +421,9 @@ export function QuickSearch({
           const isCopied = copiedKey === item.key;
 
           if (item.kind === "file") {
+            const folderMeta = isMultiRoot
+              ? `${item.file.root_label} · ${item.file.relative_folder}`
+              : item.file.relative_folder;
             return (
               <div
                 key={item.key}
@@ -347,11 +437,18 @@ export function QuickSearch({
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => void executeItem(item)}
               >
-                <CategoryBadge colorToken={item.file.color_token} />
+                {item.file.is_dir ? (
+                  <div className="qs-icon-tile" aria-hidden="true">
+                    <Folder size={15} strokeWidth={1.85} />
+                  </div>
+                ) : (
+                  <CategoryBadge colorToken={item.file.color_token} />
+                )}
                 <div className="qs-row-copy">
                   <span className="qs-row-title">{item.file.file_name}</span>
                   <span className="qs-row-meta">
-                    {item.file.relative_folder} · {formatBytes(item.file.size_bytes)} ·{" "}
+                    {folderMeta} ·{" "}
+                    {item.file.is_dir ? "Carpeta" : formatBytes(item.file.size_bytes)} ·{" "}
                     {formatTime(item.file.modified_at)}
                   </span>
                 </div>
@@ -361,9 +458,9 @@ export function QuickSearch({
                     className="btn btn-quiet btn-sm qs-copy-btn"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void handleOpenFileDirect(item.file.full_path);
+                      void executeItem(item);
                     }}
-                    title="Abrir archivo"
+                    title={item.file.is_dir ? "Abrir carpeta" : "Abrir archivo"}
                   >
                     <ExternalLink size={12} strokeWidth={1.85} />
                     <span>Abrir</span>
@@ -373,7 +470,7 @@ export function QuickSearch({
                     className="btn btn-quiet btn-sm qs-copy-btn"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void executeItem(item);
+                      void handleRevealFile(item.file.full_path);
                     }}
                     title="Mostrar en carpeta"
                   >
@@ -560,8 +657,8 @@ export function QuickSearch({
             className="qs-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar archivos en carpetas organizadas, descargas o reglas…"
-            aria-label="Buscar archivos en carpetas organizadas, descargas o reglas"
+            placeholder="Buscar archivos, carpetas, descargas o reglas…"
+            aria-label="Buscar archivos, carpetas, descargas o reglas"
             autoComplete="off"
             spellCheck={false}
           />
@@ -580,18 +677,95 @@ export function QuickSearch({
           )}
         </div>
 
+        <div className="qs-scope-bar" role="group" aria-label="Carpeta de búsqueda">
+          <button
+            type="button"
+            className="qs-scope-pill"
+            data-active={scopeMode === "watch"}
+            onClick={() => {
+              setScopeMode("watch");
+              inputRef.current?.focus();
+            }}
+            title={watchDir}
+          >
+            {baseFolderName(watchDir) || "Descargas"}
+          </button>
+
+          {searchRoots.map((root) => {
+            const active =
+              scopeMode === "custom" &&
+              customRoot !== null &&
+              normalizePathKey(customRoot) === normalizePathKey(root);
+            return (
+              <button
+                key={root}
+                type="button"
+                className="qs-scope-pill"
+                data-active={active}
+                onClick={() => {
+                  setCustomRoot(root);
+                  setScopeMode("custom");
+                  inputRef.current?.focus();
+                }}
+                title={root}
+              >
+                {baseFolderName(root)}
+              </button>
+            );
+          })}
+
+          {isCustomAdHoc && customRoot && (
+            <button
+              type="button"
+              className="qs-scope-pill"
+              data-active={scopeMode === "custom"}
+              onClick={() => {
+                setScopeMode("custom");
+                inputRef.current?.focus();
+              }}
+              title={customRoot}
+            >
+              {baseFolderName(customRoot)}
+            </button>
+          )}
+
+          {searchRoots.length > 0 && (
+            <button
+              type="button"
+              className="qs-scope-pill"
+              data-active={scopeMode === "all"}
+              onClick={() => {
+                setScopeMode("all");
+                inputRef.current?.focus();
+              }}
+            >
+              Todas
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="qs-scope-add"
+            onClick={() => void handlePickAdHocFolder()}
+            title="Elegir una carpeta específica para buscar"
+          >
+            <FolderPlus size={12} strokeWidth={1.85} aria-hidden="true" />
+            <span>Carpeta…</span>
+          </button>
+        </div>
+
         <div className="qs-results" role="listbox" aria-label="Resultados de búsqueda">
           {flatItems.length === 0 ? (
             <div className="qs-empty">
               {searchingDisk
-                ? "Buscando en tus carpetas organizadas…"
+                ? "Indexando carpeta…"
                 : query.trim()
                   ? `Sin coincidencias para “${query.trim()}”.`
-                  : "Todavía no hay archivos en tus carpetas organizadas."}
+                  : "Todavía no hay archivos en esta carpeta."}
             </div>
           ) : (
             <>
-              {renderSection("Carpetas organizadas", groups.matchedFiles)}
+              {renderSection(fileSectionLabel, groups.matchedFiles)}
               {renderSection("Movimientos recientes", groups.matchedHistory)}
               {renderSection("Descargas", groups.matchedDownloads)}
               {renderSection("Reglas", groups.matchedRules)}
@@ -600,19 +774,26 @@ export function QuickSearch({
         </div>
 
         <div className="qs-footer">
-          <span className="qs-footer-hint">
-            <kbd className="kbd">↑</kbd>
-            <kbd className="kbd">↓</kbd>
-            <span>Navegar</span>
-          </span>
-          <span className="qs-footer-hint">
-            <kbd className="kbd">Enter</kbd>
-            <span>Mostrar carpeta</span>
-          </span>
-          <span className="qs-footer-hint">
-            <kbd className="kbd">Esc</kbd>
-            <span>Cerrar</span>
-          </span>
+          <div className="qs-footer-keys">
+            <span className="qs-footer-hint">
+              <kbd className="kbd">↑</kbd>
+              <kbd className="kbd">↓</kbd>
+              <span>Navegar</span>
+            </span>
+            <span className="qs-footer-hint">
+              <kbd className="kbd">Enter</kbd>
+              <span>Abrir</span>
+            </span>
+            <span className="qs-footer-hint">
+              <kbd className="kbd">Esc</kbd>
+              <span>Cerrar</span>
+            </span>
+          </div>
+          {diskResponse && (
+            <span className="qs-telemetry">
+              {diskResponse.elapsed_ms} ms · {NUMBER_FMT.format(diskResponse.total_indexed)} elementos
+            </span>
+          )}
         </div>
       </div>
     </div>

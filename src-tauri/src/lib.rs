@@ -15,8 +15,8 @@ use config::{
 };
 use downloader::{CompletedDownload, DownloadManager, OnCompleteCallback, OnUpdateCallback};
 use models::{
-    AppConfig, AppSnapshot, BrowserIntegrationStatus, DownloadTaskSnapshot, HistoryEntry,
-    MoveResult, OrganizePreview, OrganizeReport, OrganizedFileHit, PendingDownload,
+    AppConfig, AppSnapshot, BrowserIntegrationStatus, DownloadTaskSnapshot, FastSearchResponse,
+    HistoryEntry, MoveResult, OrganizePreview, OrganizeReport, OrganizedFileHit, PendingDownload,
 };
 use organizer::{
     build_history_entry, move_file_safely_named, organize_all_in_watch_dir,
@@ -46,6 +46,7 @@ pub struct AppState {
     pub history: Mutex<Vec<HistoryEntry>>,
     pub watcher: Mutex<WatcherService>,
     pub downloader: Arc<DownloadManager>,
+    pub search_index: Arc<search::SearchIndexCache>,
 }
 
 fn build_snapshot(state: &AppState) -> AppSnapshot {
@@ -102,6 +103,12 @@ pub fn make_downloader_callbacks(app: AppHandle) -> (OnUpdateCallback, OnComplet
             history.insert(0, entry);
             history.truncate(config::MAX_HISTORY_ENTRIES);
             let _ = save_history(&history);
+        }
+        if let Ok(cfg) = state.config.lock() {
+            state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
+        }
+        if let Some(parent) = done.final_path.parent() {
+            state.search_index.invalidate_root(parent);
         }
         emit_state_updated(&app_done);
     });
@@ -272,6 +279,13 @@ fn confirm_pending_move(
         let _ = save_history(&history);
     }
 
+    if let Ok(cfg) = state.config.lock() {
+        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
+    }
+    if was_custom {
+        state.search_index.invalidate_root(&dest_dir);
+    }
+
     emit_state_updated(&app);
 
     Ok(MoveResult {
@@ -356,6 +370,10 @@ fn undo_history_entry(
             target.undone = true;
         }
         let _ = save_history(&history);
+    }
+
+    if let Ok(cfg) = state.config.lock() {
+        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
     }
 
     emit_state_updated(&app);
@@ -567,6 +585,7 @@ fn organize_all_now(
             history.truncate(config::MAX_HISTORY_ENTRIES);
             let _ = save_history(&history);
         }
+        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
     }
 
     emit_state_updated(&app);
@@ -633,6 +652,59 @@ async fn search_organized_files(
     tokio::task::spawn_blocking(move || search::search_organized_files(&cfg, &query, max_items))
         .await
         .map_err(|e| format!("Error al buscar archivos: {}", e))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn fast_search_files(
+    state: State<'_, AppState>,
+    roots: Vec<String>,
+    query: String,
+    kind_filter: Option<String>,
+    sort_by: Option<String>,
+    include_hidden: Option<bool>,
+    force_reindex: Option<bool>,
+    limit: Option<usize>,
+) -> Result<FastSearchResponse, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+    let cache = Arc::clone(&state.search_index);
+    let root_paths: Vec<PathBuf> = roots
+        .into_iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let max_items = limit.unwrap_or(100).clamp(1, 300);
+    let inc_hidden = include_hidden.unwrap_or(false);
+    let reindex = force_reindex.unwrap_or(false);
+
+    tokio::task::spawn_blocking(move || {
+        cache.search(
+            &root_paths,
+            &cfg,
+            &query,
+            kind_filter.as_deref(),
+            sort_by.as_deref(),
+            inc_hidden,
+            reindex,
+            max_items,
+        )
+    })
+    .await
+    .map_err(|e| format!("Error en el buscador rápido: {}", e))
+}
+
+#[tauri::command]
+fn clear_search_cache(state: State<AppState>, root: Option<String>) {
+    if let Some(target) = root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        state.search_index.invalidate_root(Path::new(target));
+    } else {
+        state.search_index.clear_all();
+    }
 }
 
 #[tauri::command]
@@ -748,6 +820,7 @@ pub fn run() {
         history: Mutex::new(loaded_history),
         watcher: Mutex::new(WatcherService::new()),
         downloader: Arc::new(DownloadManager::new()),
+        search_index: Arc::new(search::SearchIndexCache::new()),
     };
 
     tauri::Builder::default()
@@ -955,6 +1028,8 @@ pub fn run() {
             register_browser_integration,
             open_extension_folder,
             search_organized_files,
+            fast_search_files,
+            clear_search_cache,
             open_file_default,
             open_folder,
             reveal_file,
