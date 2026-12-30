@@ -15,6 +15,7 @@ interface DoneState {
   extractedDir: string | null;
   historyId: string | null;
   isPreview: boolean;
+  startedDownload: boolean;
 }
 
 export function PopupCard() {
@@ -45,6 +46,7 @@ export function PopupCard() {
   const doneTimeoutRef = useRef<number | null>(null);
 
   const currentItem: PendingDownload | null = snapshot?.pending_downloads[0] ?? null;
+  const isRemote = Boolean(currentItem?.is_remote_download);
   const queueLength = snapshot?.pending_downloads.length ?? 0;
   const watchOrigin = baseFolderName(snapshot?.config.watch_dir ?? "");
   const countdownDurationMs = (snapshot?.config.countdown_seconds ?? 6) * 1000;
@@ -223,6 +225,7 @@ export function PopupCard() {
           extractedDir: result.extracted_dir ?? null,
           historyId: result.entry?.id ?? null,
           isPreview: result.is_preview,
+          startedDownload: Boolean(result.started_download),
         });
       } catch (err) {
         setErrorMsg(typeof err === "string" ? err : "No se pudo mover el archivo.");
@@ -292,6 +295,15 @@ export function PopupCard() {
       setErrorMsg(typeof err === "string" ? err : "No se pudo deshacer el movimiento.");
     }
   }, [done, hideWindow]);
+
+  const handleOpenDownloadsView = useCallback(async () => {
+    try {
+      await invoke("open_downloads_view");
+    } catch {
+      // ignore
+    }
+    await hideWindow();
+  }, [hideWindow]);
 
   const handleOpenDoneFolder = useCallback(async () => {
     if (!done || done.isPreview) {
@@ -439,10 +451,14 @@ export function PopupCard() {
               {done
                 ? done.isPreview
                   ? "Vista previa completada"
-                  : "Archivo guardado"
+                  : done.startedDownload
+                    ? "Descarga iniciada"
+                    : "Archivo guardado"
                 : currentItem?.is_preview
                   ? "Vista previa de descarga"
-                  : "Descarga completada"}
+                  : isRemote
+                    ? "Nueva descarga"
+                    : "Descarga completada"}
             </span>
             {!done && queueLength > 1 && <span className="queue-pill">1 de {queueLength}</span>}
           </div>
@@ -480,35 +496,54 @@ export function PopupCard() {
                     <span>
                       {done.isPreview
                         ? `Simulado en ${done.folderName}`
-                        : done.extractedDir
-                          ? `Guardado y extraído en ${baseFolderName(done.extractedDir)}`
-                          : `Guardado en ${done.folderName}`}
+                        : done.startedDownload
+                          ? `Descargando en ${done.folderName}`
+                          : done.extractedDir
+                            ? `Guardado y extraído en ${baseFolderName(done.extractedDir)}`
+                            : `Guardado en ${done.folderName}`}
                     </span>
                   </div>
                 </div>
               </div>
 
               <div className="popup-actions">
-                {!done.isPreview && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={handleOpenDoneFolder}
-                  >
-                    <FolderOpen size={14} strokeWidth={1.85} />
-                    Abrir carpeta
-                  </button>
-                )}
-                {!done.isPreview && done.historyId && (
-                  <button type="button" className="btn btn-secondary" onClick={handleUndoDone}>
-                    <RotateCcw size={14} strokeWidth={1.85} />
-                    Deshacer
-                  </button>
-                )}
-                {done.isPreview && (
-                  <button type="button" className="btn btn-primary" onClick={hideWindow}>
-                    Entendido
-                  </button>
+                {done.startedDownload ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleOpenDownloadsView}
+                    >
+                      Ver progreso
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={hideWindow}>
+                      Cerrar
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {!done.isPreview && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={handleOpenDoneFolder}
+                      >
+                        <FolderOpen size={14} strokeWidth={1.85} />
+                        Abrir carpeta
+                      </button>
+                    )}
+                    {!done.isPreview && done.historyId && (
+                      <button type="button" className="btn btn-secondary" onClick={handleUndoDone}>
+                        <RotateCcw size={14} strokeWidth={1.85} />
+                        Deshacer
+                      </button>
+                    )}
+                    {done.isPreview && (
+                      <button type="button" className="btn btn-primary" onClick={hideWindow}>
+                        Entendido
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -573,10 +608,20 @@ export function PopupCard() {
                   )}
                   <div className="popup-file-meta">
                     <span>
-                      {currentItem.extension ? `.${currentItem.extension.toUpperCase()}` : "SIN EXT"}
+                      {currentItem.extension
+                        ? `.${currentItem.extension.toUpperCase()}`
+                        : isRemote
+                          ? "DESCARGA"
+                          : "SIN EXT"}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{formatBytes(currentItem.size_bytes)}</span>
+                    <span>
+                      {currentItem.size_bytes > 0
+                        ? formatBytes(currentItem.size_bytes)
+                        : isRemote
+                          ? "Acelerador"
+                          : formatBytes(0)}
+                    </span>
                     {currentItem.origin_domain && (
                       <span
                         className="popup-origin-chip"
@@ -591,7 +636,7 @@ export function PopupCard() {
 
               <div className="popup-route-box">
                 <RoutePill
-                  origin={watchOrigin}
+                  origin={isRemote ? "Navegador" : watchOrigin}
                   destination={currentItem.suggested_folder_name}
                   isNewFolder={currentItem.will_create_folder}
                 />
@@ -646,7 +691,11 @@ export function PopupCard() {
                   onClick={() => handleConfirm()}
                   disabled={busy}
                 >
-                  {isDuplicate ? "Guardar copia" : "Guardar aquí"}
+                  {isRemote
+                    ? "Descargar aquí"
+                    : isDuplicate
+                      ? "Guardar copia"
+                      : "Guardar aquí"}
                 </button>
                 {currentItem.can_extract_zip && (
                   <button
@@ -672,10 +721,11 @@ export function PopupCard() {
 
             <footer className="popup-foot">
               <span>
-                <span className="kbd">Enter</span> guardar · <span className="kbd">Esc</span> dejar
+                <span className="kbd">Enter</span> {isRemote ? "descargar" : "guardar"} ·{" "}
+                <span className="kbd">Esc</span> {isRemote ? "cancelar" : "dejar"}
               </span>
               <button type="button" className="popup-foot-link" onClick={handleDismiss}>
-                Dejar en Descargas
+                {isRemote ? "Cancelar descarga" : "Dejar en Descargas"}
               </button>
             </footer>
           </>

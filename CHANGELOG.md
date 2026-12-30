@@ -3,6 +3,15 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
+## [0.3.0] - 2026-12-30
+
+### Añadido
+- **Buscador rápido para cualquier carpeta de Windows (`Buscador` + `Ctrl+K`):** motor paralelo en Rust con índice en memoria RAM y lectura directa `WIN32_FIND_DATA` para buscar en milisegundos dentro de cualquier carpeta elegida o fijada, superando la velocidad del Explorador de Windows.
+- **Carpetas fijadas y búsqueda multi-raíz:** fija tus carpetas frecuentes en el Buscador o en la paleta rápida (`Ctrl+K` / `Ctrl+Shift+A`), filtra por tipo (`Documentos`, `Imágenes`, `Videos`, `Audio`, `Comprimidos`, `Carpetas`), ordena por relevancia/fecha/tamaño y abre archivos o carpetas al instante con teclado.
+
+### Mejorado
+- **Aviso flotante en descargas interceptadas por la extensión:** al descargar desde Chrome, Edge o Brave, ahora aparece el aviso flotante **«Nueva descarga»** para elegir carpeta destino, usar carpetas recientes o renombrar el archivo antes de iniciar la descarga acelerada, sin abrir la ventana principal ni robar el foco.
+
 ## [0.2.0] - 2026-12-30
 
 ### Añadido

@@ -15,14 +15,15 @@ use config::{
 };
 use downloader::{CompletedDownload, DownloadManager, OnCompleteCallback, OnUpdateCallback};
 use models::{
-    AppConfig, AppSnapshot, BrowserIntegrationStatus, DownloadTaskSnapshot, HistoryEntry,
-    MoveResult, OrganizePreview, OrganizeReport, OrganizedFileHit, PendingDownload,
+    AppConfig, AppSnapshot, BrowserIntegrationStatus, DownloadTaskSnapshot, FastSearchResponse,
+    HistoryEntry, MoveResult, OrganizePreview, OrganizeReport, OrganizedFileHit, PendingDownload,
 };
 use organizer::{
     build_history_entry, move_file_safely_named, organize_all_in_watch_dir,
     preview_organize_watch_dir, undo_move,
 };
 use smart::extract_zip_safely;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -43,9 +44,11 @@ pub const POPUP_MARGIN_LOGICAL: f64 = 16.0;
 pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub pending: Mutex<Vec<PendingDownload>>,
+    pub pending_remote_requests: Mutex<HashMap<String, bridge::PendingRemoteDownload>>,
     pub history: Mutex<Vec<HistoryEntry>>,
     pub watcher: Mutex<WatcherService>,
     pub downloader: Arc<DownloadManager>,
+    pub search_index: Arc<search::SearchIndexCache>,
 }
 
 fn build_snapshot(state: &AppState) -> AppSnapshot {
@@ -102,6 +105,12 @@ pub fn make_downloader_callbacks(app: AppHandle) -> (OnUpdateCallback, OnComplet
             history.insert(0, entry);
             history.truncate(config::MAX_HISTORY_ENTRIES);
             let _ = save_history(&history);
+        }
+        if let Ok(cfg) = state.config.lock() {
+            state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
+        }
+        if let Some(parent) = done.final_path.parent() {
+            state.search_index.invalidate_root(parent);
         }
         emit_state_updated(&app_done);
     });
@@ -209,6 +218,81 @@ fn confirm_pending_move(
             folder_name,
             dest_path,
             extracted_dir: None,
+            started_download: false,
+        });
+    }
+
+    if item.is_remote_download {
+        let remote = state
+            .pending_remote_requests
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?
+            .remove(&item.id)
+            .ok_or_else(|| "La solicitud de descarga ya expiró.".to_string())?;
+
+        let cfg = state
+            .config
+            .lock()
+            .map(|g| g.clone())
+            .map_err(|_| "Estado ocupado".to_string())?;
+
+        let was_custom = custom_dest_dir.is_some();
+        let dest_dir = custom_dest_dir
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&item.suggested_dest_dir));
+        let folder_name = dest_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| item.suggested_folder_name.clone());
+
+        if was_custom {
+            if let Ok(mut cfg_guard) = state.config.lock() {
+                record_recent_custom_dir(&mut cfg_guard, &dest_dir.to_string_lossy());
+                let _ = save_config(&cfg_guard);
+            }
+        }
+
+        let user_renamed = custom_file_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != item.file_name);
+
+        let opts = downloader::DownloadRequestOptions {
+            custom_dest_dir: Some(dest_dir.to_string_lossy().to_string()),
+            suggested_file_name: user_renamed
+                .map(|s| s.to_string())
+                .or(remote.suggested_file_name)
+                .or_else(|| Some(item.file_name.clone())),
+            force_file_name: user_renamed.is_some(),
+            cookies: remote.cookies,
+            referer: remote.referer,
+            user_agent: remote.user_agent,
+        };
+
+        let (on_update, on_complete) = make_downloader_callbacks(app.clone());
+        let segments = cfg.download_segments;
+        if let Err(err) = state.downloader.start_download_with_options(
+            remote.url,
+            segments,
+            opts,
+            cfg,
+            on_update,
+            on_complete,
+        ) {
+            emit_state_updated(&app);
+            return Err(err.to_string());
+        }
+
+        emit_state_updated(&app);
+        return Ok(MoveResult {
+            entry: None,
+            is_preview: false,
+            folder_name,
+            dest_path: dest_dir.join(display_name).to_string_lossy().to_string(),
+            extracted_dir: None,
+            started_download: true,
         });
     }
 
@@ -272,6 +356,13 @@ fn confirm_pending_move(
         let _ = save_history(&history);
     }
 
+    if let Ok(cfg) = state.config.lock() {
+        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
+    }
+    if was_custom {
+        state.search_index.invalidate_root(&dest_dir);
+    }
+
     emit_state_updated(&app);
 
     Ok(MoveResult {
@@ -280,6 +371,7 @@ fn confirm_pending_move(
         folder_name,
         dest_path: final_dest.to_string_lossy().to_string(),
         extracted_dir,
+        started_download: false,
     })
 }
 
@@ -297,7 +389,11 @@ fn dismiss_pending(app: AppHandle, state: State<AppState>, id: String) -> Result
     };
 
     if let Some(item) = removed {
-        if !item.is_preview {
+        if item.is_remote_download {
+            if let Ok(mut remotes) = state.pending_remote_requests.lock() {
+                remotes.remove(&item.id);
+            }
+        } else if !item.is_preview {
             if let Ok(watcher) = state.watcher.lock() {
                 watcher.ignore_temporarily(Path::new(&item.source_path));
             }
@@ -356,6 +452,10 @@ fn undo_history_entry(
             target.undone = true;
         }
         let _ = save_history(&history);
+    }
+
+    if let Ok(cfg) = state.config.lock() {
+        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
     }
 
     emit_state_updated(&app);
@@ -567,6 +667,7 @@ fn organize_all_now(
             history.truncate(config::MAX_HISTORY_ENTRIES);
             let _ = save_history(&history);
         }
+        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
     }
 
     emit_state_updated(&app);
@@ -607,6 +708,8 @@ fn trigger_test_popup(app: AppHandle, state: State<AppState>) -> Result<(), Stri
         duplicate_of: None,
         thumbnail_data_url: None,
         can_extract_zip: false,
+        is_remote_download: false,
+        download_url: None,
     };
 
     if let Ok(mut pending) = state.pending.lock() {
@@ -633,6 +736,59 @@ async fn search_organized_files(
     tokio::task::spawn_blocking(move || search::search_organized_files(&cfg, &query, max_items))
         .await
         .map_err(|e| format!("Error al buscar archivos: {}", e))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn fast_search_files(
+    state: State<'_, AppState>,
+    roots: Vec<String>,
+    query: String,
+    kind_filter: Option<String>,
+    sort_by: Option<String>,
+    include_hidden: Option<bool>,
+    force_reindex: Option<bool>,
+    limit: Option<usize>,
+) -> Result<FastSearchResponse, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+    let cache = Arc::clone(&state.search_index);
+    let root_paths: Vec<PathBuf> = roots
+        .into_iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let max_items = limit.unwrap_or(100).clamp(1, 300);
+    let inc_hidden = include_hidden.unwrap_or(false);
+    let reindex = force_reindex.unwrap_or(false);
+
+    tokio::task::spawn_blocking(move || {
+        cache.search(
+            &root_paths,
+            &cfg,
+            &query,
+            kind_filter.as_deref(),
+            sort_by.as_deref(),
+            inc_hidden,
+            reindex,
+            max_items,
+        )
+    })
+    .await
+    .map_err(|e| format!("Error en el buscador rápido: {}", e))
+}
+
+#[tauri::command]
+fn clear_search_cache(state: State<AppState>, root: Option<String>) {
+    if let Some(target) = root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        state.search_index.invalidate_root(Path::new(target));
+    } else {
+        state.search_index.clear_all();
+    }
 }
 
 #[tauri::command]
@@ -738,6 +894,12 @@ fn show_main_window(app: AppHandle) {
     reveal_main_window(&app);
 }
 
+#[tauri::command]
+fn open_downloads_view(app: AppHandle) {
+    reveal_main_window(&app);
+    let _ = app.emit(bridge::FOCUS_DOWNLOADS_EVENT, ());
+}
+
 pub fn run() {
     let loaded_config = load_config();
     let loaded_history = load_history();
@@ -745,9 +907,11 @@ pub fn run() {
     let app_state = AppState {
         config: Mutex::new(loaded_config.clone()),
         pending: Mutex::new(Vec::new()),
+        pending_remote_requests: Mutex::new(HashMap::new()),
         history: Mutex::new(loaded_history),
         watcher: Mutex::new(WatcherService::new()),
         downloader: Arc::new(DownloadManager::new()),
+        search_index: Arc::new(search::SearchIndexCache::new()),
     };
 
     tauri::Builder::default()
@@ -955,11 +1119,14 @@ pub fn run() {
             register_browser_integration,
             open_extension_folder,
             search_organized_files,
+            fast_search_files,
+            clear_search_cache,
             open_file_default,
             open_folder,
             reveal_file,
             hide_popup,
             show_main_window,
+            open_downloads_view,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Archiva");
