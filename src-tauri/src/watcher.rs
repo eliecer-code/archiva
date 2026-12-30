@@ -1,5 +1,7 @@
-use crate::classifier::{classify_file, is_ignored_file};
+use crate::classifier::{classify_file_with_origin, is_ignored_file};
 use crate::models::PendingDownload;
+use crate::organizer::{build_history_entry, move_file_safely};
+use crate::smart::{find_duplicate_in_dir, generate_thumbnail_data_url, read_origin_domain};
 use crate::{emit_state_updated, show_and_position_popup, AppState};
 use chrono::Local;
 use notify::event::{CreateKind, ModifyKind, RenameMode};
@@ -229,7 +231,10 @@ async fn wait_and_enqueue(
         guard.clone()
     };
 
-    let Some(classification) = classify_file(&path, &config) else {
+    let origin_domain = read_origin_domain(&path);
+    let Some(classification) =
+        classify_file_with_origin(&path, origin_domain.as_deref(), &config)
+    else {
         return;
     };
 
@@ -238,6 +243,43 @@ async fn wait_and_enqueue(
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "archivo".to_string());
+
+    // Silent / Do-Not-Disturb mode: route immediately without surfacing popup
+    if config.silent_mode {
+        if let Ok(watcher) = state.watcher.lock() {
+            watcher.ignore_temporarily(&path);
+        }
+        if let Ok((final_dest, created_folder)) = move_file_safely(&path, &classification.dest_dir)
+        {
+            let entry = build_history_entry(
+                &path,
+                &final_dest,
+                &classification.extension,
+                size_bytes,
+                &classification.folder_name,
+                false,
+                created_folder,
+                &classification.color_token,
+            );
+            if let Ok(mut history) = state.history.lock() {
+                history.insert(0, entry);
+                history.truncate(crate::config::MAX_HISTORY_ENTRIES);
+                let _ = crate::config::save_history(&history);
+            }
+            emit_state_updated(&app);
+        }
+        return;
+    }
+
+    let duplicate_of = if config.detect_duplicates {
+        find_duplicate_in_dir(&path, &classification.dest_dir)
+            .map(|p| p.to_string_lossy().to_string())
+    } else {
+        None
+    };
+
+    let thumbnail_data_url = generate_thumbnail_data_url(&path);
+    let can_extract_zip = classification.extension.eq_ignore_ascii_case("zip");
 
     let pending_item = PendingDownload {
         id: Uuid::new_v4().to_string(),
@@ -251,6 +293,10 @@ async fn wait_and_enqueue(
         detected_at: Local::now().to_rfc3339(),
         is_preview: false,
         color_token: classification.color_token,
+        origin_domain,
+        duplicate_of,
+        thumbnail_data_url,
+        can_extract_zip,
     };
 
     {

@@ -1,29 +1,36 @@
 mod classifier;
 mod config;
+mod downloader;
 mod models;
 mod organizer;
+mod smart;
 mod watcher;
 
 use chrono::Local;
 use config::{
     compute_stats, load_config, load_history, record_recent_custom_dir, save_config, save_history,
 };
+use downloader::{CompletedDownload, DownloadManager, OnCompleteCallback, OnUpdateCallback};
 use models::{
-    AppConfig, AppSnapshot, HistoryEntry, MoveResult, OrganizeReport, PendingDownload,
+    AppConfig, AppSnapshot, DownloadTaskSnapshot, HistoryEntry, MoveResult, OrganizeReport,
+    PendingDownload,
 };
-use organizer::{build_history_entry, move_file_safely, organize_all_in_watch_dir, undo_move};
+use organizer::{build_history_entry, move_file_safely_named, organize_all_in_watch_dir, undo_move};
+use smart::extract_zip_safely;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use uuid::Uuid;
 use watcher::WatcherService;
 
 pub const STATE_UPDATED_EVENT: &str = "archiva:state-updated";
-pub const POPUP_WIDTH_LOGICAL: f64 = 424.0;
-pub const POPUP_HEIGHT_LOGICAL: f64 = 264.0;
+pub const OPEN_QUICK_SEARCH_EVENT: &str = "archiva:open-quick-search";
+pub const POPUP_WIDTH_LOGICAL: f64 = 440.0;
+pub const POPUP_HEIGHT_LOGICAL: f64 = 332.0;
 pub const POPUP_MARGIN_LOGICAL: f64 = 16.0;
 
 pub struct AppState {
@@ -31,6 +38,7 @@ pub struct AppState {
     pub pending: Mutex<Vec<PendingDownload>>,
     pub history: Mutex<Vec<HistoryEntry>>,
     pub watcher: Mutex<WatcherService>,
+    pub downloader: Arc<DownloadManager>,
 }
 
 fn build_snapshot(state: &AppState) -> AppSnapshot {
@@ -50,13 +58,48 @@ fn build_snapshot(state: &AppState) -> AppSnapshot {
         .map(|g| g.clone())
         .unwrap_or_default();
     let stats = compute_stats(&history);
+    let downloads = state.downloader.list_snapshots();
 
     AppSnapshot {
         config,
         pending_downloads,
         history,
         stats,
+        downloads,
     }
+}
+
+fn make_downloader_callbacks(app: AppHandle) -> (OnUpdateCallback, OnCompleteCallback) {
+    let app_upd = app.clone();
+    let on_update: OnUpdateCallback = Arc::new(move |_snaps| {
+        emit_state_updated(&app_upd);
+    });
+
+    let app_done = app;
+    let on_complete: OnCompleteCallback = Arc::new(move |done: CompletedDownload| {
+        let state = app_done.state::<AppState>();
+        if let Ok(watcher) = state.watcher.lock() {
+            watcher.ignore_temporarily(&done.final_path);
+        }
+        let entry = build_history_entry(
+            Path::new(&done.url),
+            &done.final_path,
+            &done.extension,
+            done.size_bytes,
+            &done.folder_name,
+            false,
+            done.created_folder,
+            &done.color_token,
+        );
+        if let Ok(mut history) = state.history.lock() {
+            history.insert(0, entry);
+            history.truncate(config::MAX_HISTORY_ENTRIES);
+            let _ = save_history(&history);
+        }
+        emit_state_updated(&app_done);
+    });
+
+    (on_update, on_complete)
 }
 
 pub fn emit_state_updated(app: &AppHandle) {
@@ -117,6 +160,8 @@ fn confirm_pending_move(
     state: State<AppState>,
     id: String,
     custom_dest_dir: Option<String>,
+    custom_file_name: Option<String>,
+    extract_zip: Option<bool>,
 ) -> Result<MoveResult, String> {
     let item = {
         let mut pending = state
@@ -129,6 +174,12 @@ fn confirm_pending_move(
         pending.remove(pos)
     };
 
+    let display_name = custom_file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&item.file_name);
+
     if item.is_preview {
         let folder_name = custom_dest_dir
             .as_deref()
@@ -136,10 +187,10 @@ fn confirm_pending_move(
             .unwrap_or_else(|| item.suggested_folder_name.clone());
         let dest_path = custom_dest_dir
             .as_deref()
-            .map(|d| Path::new(d).join(&item.file_name).to_string_lossy().to_string())
+            .map(|d| Path::new(d).join(display_name).to_string_lossy().to_string())
             .unwrap_or_else(|| {
                 Path::new(&item.suggested_dest_dir)
-                    .join(&item.file_name)
+                    .join(display_name)
                     .to_string_lossy()
                     .to_string()
             });
@@ -150,6 +201,7 @@ fn confirm_pending_move(
             is_preview: true,
             folder_name,
             dest_path,
+            extracted_dir: None,
         });
     }
 
@@ -169,13 +221,24 @@ fn confirm_pending_move(
         watcher.ignore_temporarily(&source_path);
     }
 
-    let (final_dest, created_folder) = match move_file_safely(&source_path, &dest_dir) {
-        Ok(res) => res,
-        Err(err) => {
-            // Re-emit updated queue and surface error clearly
-            emit_state_updated(&app);
-            return Err(err.to_string());
+    let (final_dest, created_folder) =
+        match move_file_safely_named(&source_path, &dest_dir, custom_file_name.as_deref()) {
+            Ok(res) => res,
+            Err(err) => {
+                emit_state_updated(&app);
+                return Err(err.to_string());
+            }
+        };
+
+    let extracted_dir = if extract_zip.unwrap_or(false)
+        && item.extension.eq_ignore_ascii_case("zip")
+    {
+        match extract_zip_safely(&final_dest, &dest_dir) {
+            Ok(dir) => Some(dir.to_string_lossy().to_string()),
+            Err(_) => None,
         }
+    } else {
+        None
     };
 
     if was_custom {
@@ -209,6 +272,7 @@ fn confirm_pending_move(
         is_preview: false,
         folder_name,
         dest_path: final_dest.to_string_lossy().to_string(),
+        extracted_dir,
     })
 }
 
@@ -350,6 +414,106 @@ fn toggle_watcher(
 }
 
 #[tauri::command]
+fn toggle_silent_mode(
+    app: AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?;
+        cfg.silent_mode = enabled;
+        save_config(&cfg).map_err(|e| e.to_string())?;
+    }
+    emit_state_updated(&app);
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn start_download(
+    app: AppHandle,
+    state: State<AppState>,
+    url: String,
+    segments: u32,
+    custom_dest_dir: Option<String>,
+) -> Result<DownloadTaskSnapshot, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+    let (on_update, on_complete) = make_downloader_callbacks(app.clone());
+    let snap = state
+        .downloader
+        .start_download(url, segments, custom_dest_dir, cfg, on_update, on_complete)
+        .map_err(|e| e.to_string())?;
+    emit_state_updated(&app);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn pause_download(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    state.downloader.pause(&id).map_err(|e| e.to_string())?;
+    emit_state_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn resume_download(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+    let (on_update, on_complete) = make_downloader_callbacks(app.clone());
+    state
+        .downloader
+        .resume(&id, cfg, on_update, on_complete)
+        .map_err(|e| e.to_string())?;
+    emit_state_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_download(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    state.downloader.cancel(&id).map_err(|e| e.to_string())?;
+    emit_state_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn retry_download(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+    let (on_update, on_complete) = make_downloader_callbacks(app.clone());
+    state
+        .downloader
+        .retry(&id, cfg, on_update, on_complete)
+        .map_err(|e| e.to_string())?;
+    emit_state_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn remove_download_record(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+) -> Result<(), String> {
+    state
+        .downloader
+        .remove_record(&id)
+        .map_err(|e| e.to_string())?;
+    emit_state_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
 fn organize_all_now(
     app: AppHandle,
     state: State<AppState>,
@@ -408,6 +572,10 @@ fn trigger_test_popup(app: AppHandle, state: State<AppState>) -> Result<(), Stri
         detected_at: Local::now().to_rfc3339(),
         is_preview: true,
         color_token: "pdf".to_string(),
+        origin_domain: Some("figma.com".to_string()),
+        duplicate_of: None,
+        thumbnail_data_url: None,
+        can_extract_zip: false,
     };
 
     if let Ok(mut pending) = state.pending.lock() {
@@ -491,6 +659,7 @@ pub fn run() {
         pending: Mutex::new(Vec::new()),
         history: Mutex::new(loaded_history),
         watcher: Mutex::new(WatcherService::new()),
+        downloader: Arc::new(DownloadManager::new()),
     };
 
     tauri::Builder::default()
@@ -501,6 +670,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        reveal_main_window(app);
+                        let _ = app.emit(OPEN_QUICK_SEARCH_EVENT, ());
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -532,12 +711,26 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let silent_item = MenuItem::with_id(
+                &handle,
+                "silent",
+                "Modo silencioso (No molestar)",
+                true,
+                None::<&str>,
+            )?;
             let sep = PredefinedMenuItem::separator(&handle)?;
             let quit_item = MenuItem::with_id(&handle, "quit", "Salir", true, None::<&str>)?;
 
             let tray_menu = Menu::with_items(
                 &handle,
-                &[&open_item, &toggle_item, &organize_item, &sep, &quit_item],
+                &[
+                    &open_item,
+                    &toggle_item,
+                    &silent_item,
+                    &organize_item,
+                    &sep,
+                    &quit_item,
+                ],
             )?;
 
             let mut tray_builder = TrayIconBuilder::with_id("archiva-tray")
@@ -562,6 +755,14 @@ pub fn run() {
                             let _ = save_config(&cfg);
                         }
                         update_tray_toggle_label(app, next);
+                        emit_state_updated(app);
+                    }
+                    "silent" => {
+                        let state = app.state::<AppState>();
+                        if let Ok(mut cfg) = state.config.lock() {
+                            cfg.silent_mode = !cfg.silent_mode;
+                            let _ = save_config(&cfg);
+                        }
                         emit_state_updated(app);
                     }
                     "organize" => {
@@ -608,6 +809,11 @@ pub fn run() {
                 let _ = watcher.start_watching(handle.clone(), watch_dir);
             }
 
+            // Register global quick-search shortcut (Ctrl+Shift+A); ignore if occupied
+            let quick_shortcut =
+                Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyA);
+            let _ = handle.global_shortcut().register(quick_shortcut);
+
             // Hide main window if launched with --minimized (autostart)
             let launched_minimized = std::env::args().any(|a| a == "--minimized");
             if launched_minimized {
@@ -642,8 +848,15 @@ pub fn run() {
             undo_history_entry,
             update_config,
             toggle_watcher,
+            toggle_silent_mode,
             organize_all_now,
             trigger_test_popup,
+            start_download,
+            pause_download,
+            resume_download,
+            cancel_download,
+            retry_download,
+            remove_download_record,
             open_folder,
             reveal_file,
             hide_popup,

@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
   Bell,
+  BellOff,
   CheckCircle2,
   Download,
   FolderCog,
@@ -40,6 +41,8 @@ import type {
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
 import { RoutePill } from "./RoutePill";
+import { DownloadsView } from "./DownloadsView";
+import { QuickSearch } from "./QuickSearch";
 import { useUpdater } from "../hooks/useUpdater";
 
 interface Notice {
@@ -48,6 +51,18 @@ interface Notice {
 }
 
 const COUNTDOWN_PRESETS = [3, 6, 10, 15];
+const SEGMENT_PRESETS = [4, 8, 12, 16];
+
+function parseCommaList(input: string): string[] {
+  return Array.from(
+    new Set(
+      input
+        .split(/[\s,;]+/)
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+}
 
 function makeId(): string {
   return `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -65,7 +80,13 @@ export function MainWindow() {
   const [showComposer, setShowComposer] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [newExtensions, setNewExtensions] = useState("");
+  const [newDomains, setNewDomains] = useState("");
+  const [newKeywords, setNewKeywords] = useState("");
+  const [newSubfolderMonth, setNewSubfolderMonth] = useState(false);
   const [newColorToken, setNewColorToken] = useState("text");
+
+  // Quick search state (instant open/close)
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
 
   const loadSnapshot = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -84,17 +105,36 @@ export function MainWindow() {
     loadSnapshot();
     if (!isTauriRuntime()) return;
 
-    let unlisten: (() => void) | undefined;
+    let unlistenState: (() => void) | undefined;
+    let unlistenSearch: (() => void) | undefined;
     listen<AppSnapshot>("archiva:state-updated", (event) => {
       setSnapshot(event.payload);
     }).then((fn) => {
-      unlisten = fn;
+      unlistenState = fn;
+    });
+    listen("archiva:open-quick-search", () => {
+      setQuickSearchOpen(true);
+    }).then((fn) => {
+      unlistenSearch = fn;
     });
 
     return () => {
-      unlisten?.();
+      unlistenState?.();
+      unlistenSearch?.();
     };
   }, [loadSnapshot]);
+
+  // Local Ctrl+K shortcut for instant quick search
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setQuickSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   // Auto-dismiss transient success/info notices
   useEffect(() => {
@@ -106,6 +146,14 @@ export function MainWindow() {
   const config = snapshot?.config ?? null;
   const updater = useUpdater(Boolean(config?.auto_check_updates));
   const history = snapshot?.history ?? [];
+  const downloads = snapshot?.downloads ?? [];
+  const activeDownloadsCount = downloads.filter(
+    (d) =>
+      d.status === "downloading" ||
+      d.status === "probing" ||
+      d.status === "queued" ||
+      d.status === "assembling"
+  ).length;
   const pendingCount = snapshot?.pending_downloads.length ?? 0;
   const stats = snapshot?.stats ?? {
     total_organized: 0,
@@ -157,6 +205,28 @@ export function MainWindow() {
       setNotice({
         tone: "error",
         text: typeof err === "string" ? err : "No se pudo cambiar el estado de vigilancia.",
+      });
+    }
+  };
+
+  const handleToggleSilent = async () => {
+    if (!config) return;
+    const nextSilent = !config.silent_mode;
+    try {
+      await invoke("toggle_silent_mode", { enabled: nextSilent });
+      setSnapshot((prev) =>
+        prev ? { ...prev, config: { ...prev.config, silent_mode: nextSilent } } : prev
+      );
+      setNotice({
+        tone: "info",
+        text: nextSilent
+          ? "Modo silencioso activo: las descargas se archivarán sin mostrar el aviso."
+          : "Modo silencioso desactivado: volverá a aparecer el aviso flotante.",
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: typeof err === "string" ? err : "No se pudo cambiar el modo silencioso.",
       });
     }
   };
@@ -266,11 +336,13 @@ export function MainWindow() {
       .split(/[\s,;]+/)
       .map((e) => e.trim().replace(/^\.+/, "").toLowerCase())
       .filter(Boolean);
+    const parsedDomains = parseCommaList(newDomains).map((d) => d.replace(/^www\./, ""));
+    const parsedKeywords = parseCommaList(newKeywords);
 
-    if (!folder || parsedExts.length === 0) {
+    if (!folder || (parsedExts.length === 0 && parsedDomains.length === 0 && parsedKeywords.length === 0)) {
       setNotice({
         tone: "error",
-        text: "Indica un nombre de carpeta y al menos una extensión (por ejemplo: gcode, 3mf).",
+        text: "Indica un nombre de carpeta y al menos una extensión, dominio o palabra clave.",
       });
       return;
     }
@@ -282,6 +354,9 @@ export function MainWindow() {
       extensions: Array.from(new Set(parsedExts)),
       enabled: true,
       color_token: newColorToken,
+      subfolder_by_month: newSubfolderMonth,
+      domains: parsedDomains,
+      keywords: parsedKeywords,
     };
 
     await saveConfig(
@@ -290,8 +365,19 @@ export function MainWindow() {
     );
     setNewFolderName("");
     setNewExtensions("");
+    setNewDomains("");
+    setNewKeywords("");
+    setNewSubfolderMonth(false);
     setNewColorToken("text");
     setShowComposer(false);
+  };
+
+  const handleToggleRuleMonth = async (ruleId: string) => {
+    if (!config) return;
+    const nextRules = config.rules.map((r) =>
+      r.id === ruleId ? { ...r, subfolder_by_month: !r.subfolder_by_month } : r
+    );
+    await saveConfig({ ...config, rules: nextRules });
   };
 
   const handleToggleRule = async (ruleId: string) => {
@@ -319,14 +405,19 @@ export function MainWindow() {
         ? `Vigilando ${compactPath(config.watch_dir, 60)}`
         : "Cargando carpeta vigilada…",
     },
+    downloads: {
+      title: "Descargas aceleradas",
+      subtitle:
+        "Descargas HTTP multi-conexión con pausa, reanudación real y guardado directo en su carpeta.",
+    },
     rules: {
       title: "Reglas por tipo",
       subtitle:
-        "Cada descarga se clasifica por extensión; las extensiones nuevas crean su propia carpeta automáticamente.",
+        "Prioridad automática: sitio de origen (Zone.Identifier) → palabras clave → extensión → carpeta dinámica.",
     },
     settings: {
       title: "Preferencias",
-      subtitle: "Controla la carpeta vigilada, el temporizador del aviso y el inicio en Windows.",
+      subtitle: "Controla la carpeta vigilada, el acelerador, las actualizaciones y el inicio en Windows.",
     },
   };
 
@@ -361,6 +452,22 @@ export function MainWindow() {
           </span>
         </button>
 
+        <button
+          type="button"
+          className="rail-silent-btn"
+          data-active={Boolean(config?.silent_mode)}
+          onClick={handleToggleSilent}
+          aria-pressed={Boolean(config?.silent_mode)}
+          title="Archivar automáticamente sin mostrar el aviso flotante"
+        >
+          {config?.silent_mode ? (
+            <BellOff size={13} strokeWidth={1.9} aria-hidden="true" />
+          ) : (
+            <Bell size={13} strokeWidth={1.9} aria-hidden="true" />
+          )}
+          <span>{config?.silent_mode ? "Modo silencioso activo" : "Modo silencioso"}</span>
+        </button>
+
         <nav className="rail-nav">
           <button
             type="button"
@@ -373,6 +480,21 @@ export function MainWindow() {
               <span>Actividad</span>
             </span>
             <span className="nav-count">{stats.total_organized}</span>
+          </button>
+
+          <button
+            type="button"
+            className="nav-item"
+            data-active={activeTab === "downloads"}
+            onClick={() => setActiveTab("downloads")}
+          >
+            <span className="nav-item-left">
+              <Download size={16} strokeWidth={1.85} />
+              <span>Descargas</span>
+            </span>
+            {activeDownloadsCount > 0 && (
+              <span className="nav-count nav-count-live">{activeDownloadsCount}</span>
+            )}
           </button>
 
           <button
@@ -447,6 +569,16 @@ export function MainWindow() {
             </p>
           </div>
           <div className="topbar-actions">
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => setQuickSearchOpen(true)}
+              title="Búsqueda rápida (Ctrl+K o Ctrl+Shift+A)"
+            >
+              <Search size={14} strokeWidth={1.85} />
+              <span>Buscar</span>
+              <span className="kbd">Ctrl+K</span>
+            </button>
             {activeTab === "activity" && (
               <button
                 type="button"
@@ -673,6 +805,15 @@ export function MainWindow() {
               </>
             )}
 
+            {activeTab === "downloads" && config && (
+              <DownloadsView
+                downloads={downloads}
+                defaultSegments={config.download_segments}
+                watchDir={config.watch_dir}
+                onNotify={(tone, text) => setNotice({ tone, text })}
+              />
+            )}
+
             {activeTab === "rules" && config && (
               <section className="surface-panel" aria-label="Reglas de clasificación">
                 <div className="panel-head">
@@ -683,62 +824,101 @@ export function MainWindow() {
                 </div>
 
                 {showComposer && (
-                  <form className="inline-composer" onSubmit={handleAddRule}>
-                    <div className="field-group">
-                      <label htmlFor="rule-folder" className="field-label">
-                        Nombre de carpeta
-                      </label>
-                      <input
-                        id="rule-folder"
-                        type="text"
-                        className="input"
-                        placeholder="Ej. Impresión 3D"
-                        value={newFolderName}
-                        onChange={(e) => setNewFolderName(e.target.value)}
-                        autoFocus
-                      />
+                  <form className="inline-composer-v2" onSubmit={handleAddRule}>
+                    <div className="inline-composer-grid">
+                      <div className="field-group">
+                        <label htmlFor="rule-folder" className="field-label">
+                          Nombre de carpeta
+                        </label>
+                        <input
+                          id="rule-folder"
+                          type="text"
+                          className="input"
+                          placeholder="Ej. Comprobantes"
+                          value={newFolderName}
+                          onChange={(e) => setNewFolderName(e.target.value)}
+                          autoFocus
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label htmlFor="rule-exts" className="field-label">
+                          Extensiones (opcional)
+                        </label>
+                        <input
+                          id="rule-exts"
+                          type="text"
+                          className="input"
+                          placeholder="pdf, xlsx"
+                          value={newExtensions}
+                          onChange={(e) => setNewExtensions(e.target.value)}
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label htmlFor="rule-color" className="field-label">
+                          Identificador
+                        </label>
+                        <select
+                          id="rule-color"
+                          className="select-input"
+                          value={newColorToken}
+                          onChange={(e) => setNewColorToken(e.target.value)}
+                        >
+                          {CATEGORY_COLOR_OPTIONS.map((opt) => (
+                            <option key={opt.token} value={opt.token}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
-                    <div className="field-group">
-                      <label htmlFor="rule-exts" className="field-label">
-                        Extensiones (separadas por coma)
-                      </label>
-                      <input
-                        id="rule-exts"
-                        type="text"
-                        className="input"
-                        placeholder="stl, 3mf, gcode"
-                        value={newExtensions}
-                        onChange={(e) => setNewExtensions(e.target.value)}
-                      />
-                    </div>
-                    <div className="field-group">
-                      <label htmlFor="rule-color" className="field-label">
-                        Identificador
-                      </label>
-                      <select
-                        id="rule-color"
-                        className="select-input"
-                        value={newColorToken}
-                        onChange={(e) => setNewColorToken(e.target.value)}
-                      >
-                        {CATEGORY_COLOR_OPTIONS.map((opt) => (
-                          <option key={opt.token} value={opt.token}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="row-actions">
-                      <button type="submit" className="btn btn-primary">
-                        Añadir
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-quiet"
-                        onClick={() => setShowComposer(false)}
-                      >
-                        Cancelar
-                      </button>
+
+                    <div className="inline-composer-grid">
+                      <div className="field-group">
+                        <label htmlFor="rule-domains" className="field-label">
+                          Dominios de origen (opcional)
+                        </label>
+                        <input
+                          id="rule-domains"
+                          type="text"
+                          className="input"
+                          placeholder="figma.com, whatsapp.com"
+                          value={newDomains}
+                          onChange={(e) => setNewDomains(e.target.value)}
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label htmlFor="rule-keywords" className="field-label">
+                          Palabras clave en nombre (opcional)
+                        </label>
+                        <input
+                          id="rule-keywords"
+                          type="text"
+                          className="input"
+                          placeholder="factura, contrato"
+                          value={newKeywords}
+                          onChange={(e) => setNewKeywords(e.target.value)}
+                        />
+                      </div>
+                      <div className="row-actions inline-composer-actions">
+                        <label className="check-label">
+                          <input
+                            type="checkbox"
+                            checked={newSubfolderMonth}
+                            onChange={(e) => setNewSubfolderMonth(e.target.checked)}
+                          />
+                          <span>Subcarpeta AAAA-MM</span>
+                        </label>
+                        <button type="submit" className="btn btn-primary">
+                          Añadir
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-quiet"
+                          onClick={() => setShowComposer(false)}
+                        >
+                          Cancelar
+                        </button>
+                      </div>
                     </div>
                   </form>
                 )}
@@ -754,18 +934,43 @@ export function MainWindow() {
                     <div className="rule-info">
                       <span className="rule-folder">{rule.folder_name}</span>
                       <span className="rule-sub">
-                        {rule.extensions.length}{" "}
-                        {rule.extensions.length === 1 ? "extensión" : "extensiones"}
+                        {rule.extensions.length} ext.
+                        {rule.domains.length > 0 ? ` · ${rule.domains.length} dom.` : ""}
+                        {rule.keywords.length > 0 ? ` · ${rule.keywords.length} pal.` : ""}
                       </span>
                     </div>
                     <div className="ext-list rules-ext-col">
+                      {rule.domains.map((dom) => (
+                        <span key={`d-${dom}`} className="rule-smart-chip" data-kind="domain">
+                          {dom}
+                        </span>
+                      ))}
+                      {rule.keywords.map((kw) => (
+                        <span key={`k-${kw}`} className="rule-smart-chip" data-kind="keyword">
+                          “{kw}”
+                        </span>
+                      ))}
                       {rule.extensions.map((ext) => (
                         <span key={ext} className="ext-chip">
                           .{ext}
                         </span>
                       ))}
+                      {rule.subfolder_by_month && (
+                        <span className="rule-smart-chip" data-kind="month">
+                          AAAA-MM
+                        </span>
+                      )}
                     </div>
                     <div className="row-actions">
+                      <button
+                        type="button"
+                        className="btn btn-quiet btn-sm"
+                        data-active={rule.subfolder_by_month}
+                        onClick={() => handleToggleRuleMonth(rule.id)}
+                        title="Agrupar en subcarpetas por año y mes (AAAA-MM)"
+                      >
+                        {rule.subfolder_by_month ? "Por mes" : "Plana"}
+                      </button>
                       <button
                         type="button"
                         className="switch"
@@ -855,6 +1060,54 @@ export function MainWindow() {
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  <div className="setting-row">
+                    <div className="setting-copy">
+                      <span className="setting-title">Segmentos del acelerador</span>
+                      <span className="setting-desc">
+                        Número predeterminado de conexiones paralelas para descargas HTTP que
+                        admiten rangos.
+                      </span>
+                    </div>
+                    <div className="segmented" role="group" aria-label="Segmentos por descarga">
+                      {SEGMENT_PRESETS.map((seg) => (
+                        <button
+                          key={seg}
+                          type="button"
+                          className="segmented-btn"
+                          data-active={config.download_segments === seg}
+                          onClick={() => saveConfig({ ...config, download_segments: seg })}
+                        >
+                          {seg}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="setting-row">
+                    <div className="setting-copy">
+                      <span className="setting-title">Detectar duplicados reales (BLAKE3)</span>
+                      <span className="setting-desc">
+                        Comprueba el contenido si existe un archivo del mismo tamaño en el destino y
+                        avisa antes de crear una copia repetida.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="switch"
+                      role="switch"
+                      aria-checked={config.detect_duplicates}
+                      data-checked={config.detect_duplicates}
+                      onClick={() =>
+                        saveConfig({
+                          ...config,
+                          detect_duplicates: !config.detect_duplicates,
+                        })
+                      }
+                    >
+                      <span className="switch-thumb" />
+                    </button>
                   </div>
 
                   <div className="setting-row">
@@ -1018,6 +1271,15 @@ export function MainWindow() {
           </div>
         </div>
       </main>
+
+      <QuickSearch
+        open={quickSearchOpen}
+        onClose={() => setQuickSearchOpen(false)}
+        history={history}
+        downloads={downloads}
+        rules={config?.rules ?? []}
+        onSelectRule={() => setActiveTab("rules")}
+      />
     </div>
   );
 }

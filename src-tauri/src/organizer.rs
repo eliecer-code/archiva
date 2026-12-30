@@ -32,9 +32,42 @@ pub fn resolve_unique_path(dest_dir: &Path, file_name: &str) -> PathBuf {
     }
 }
 
+pub fn sanitize_file_name(name: &str, original_ext: &str) -> String {
+    let cleaned_base: String = name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let cleaned = cleaned_base.trim().trim_end_matches(['.', ' ']);
+
+    let ext = original_ext.trim().trim_start_matches('.');
+    if cleaned.is_empty() {
+        return if ext.is_empty() {
+            "archivo".to_string()
+        } else {
+            format!("archivo.{}", ext)
+        };
+    }
+
+    let has_extension = Path::new(cleaned)
+        .extension()
+        .map(|e| !e.is_empty())
+        .unwrap_or(false);
+    if !has_extension && !ext.is_empty() {
+        format!("{}.{}", cleaned, ext)
+    } else {
+        cleaned.to_string()
+    }
+}
+
 /// Safely moves a file into `dest_dir` without ever deleting or overwriting data.
+/// When `custom_file_name` is provided, sanitizes it and preserves the original extension if omitted.
 /// Returns `(final_destination_path, created_new_folder)`.
-pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathBuf, bool)> {
+pub fn move_file_safely_named(
+    source: &Path,
+    dest_dir: &Path,
+    custom_file_name: Option<&str>,
+) -> anyhow::Result<(PathBuf, bool)> {
     if !source.exists() {
         bail!("El archivo de origen ya no existe: {:?}", source);
     }
@@ -42,10 +75,18 @@ pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathB
         bail!("No se mueven carpetas automáticamente: {:?}", source);
     }
 
-    let file_name = source
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .context("El archivo no tiene un nombre válido")?;
+    let original_ext = source
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let file_name = match custom_file_name {
+        Some(custom) if !custom.trim().is_empty() => sanitize_file_name(custom, &original_ext),
+        _ => source
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .context("El archivo no tiene un nombre válido")?,
+    };
 
     let created_folder = !dest_dir.exists();
     if created_folder {
@@ -55,9 +96,14 @@ pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathB
 
     let final_dest = resolve_unique_path(dest_dir, &file_name);
 
-    // If source and destination are identical paths, treat as no-op.
+    // If source and destination are identical paths and names, treat as no-op.
     if let (Ok(src_can), Ok(dst_dir_can)) = (fs::canonicalize(source), fs::canonicalize(dest_dir)) {
-        if src_can.parent() == Some(dst_dir_can.as_path()) {
+        if src_can.parent() == Some(dst_dir_can.as_path())
+            && src_can
+                .file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case(&file_name))
+                .unwrap_or(false)
+        {
             return Ok((source.to_path_buf(), false));
         }
     }
@@ -112,6 +158,12 @@ pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathB
             Ok((final_dest, created_folder))
         }
     }
+}
+
+/// Safely moves a file into `dest_dir` without ever deleting or overwriting data.
+/// Returns `(final_destination_path, created_new_folder)`.
+pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathBuf, bool)> {
+    move_file_safely_named(source, dest_dir, None)
 }
 
 pub fn undo_move(entry: &HistoryEntry) -> anyhow::Result<PathBuf> {
@@ -271,5 +323,34 @@ mod tests {
         assert!(dir.path().join("Archivos XYZ").join("c.xyz").exists());
         assert!(dir.path().join("parcial.crdownload").exists());
         assert!(dir.path().join("Subcarpeta").exists());
+    }
+
+    #[test]
+    fn sanitize_and_rename_on_move_preserves_ext_and_avoids_collision() {
+        assert_eq!(sanitize_file_name("  mi:archivo*nuevo?  ", "pdf"), "miarchivonuevo.pdf");
+        assert_eq!(sanitize_file_name("reporte.final", "pdf"), "reporte.final");
+        assert_eq!(sanitize_file_name("\\/:*?\"<>| ... ", "zip"), "archivo.zip");
+        assert_eq!(sanitize_file_name("sin_ext", ""), "sin_ext");
+
+        let dir = tempdir().unwrap();
+        let dest_dir = dir.path().join("Documentos PDF");
+
+        let src1 = dir.path().join("original_1.pdf");
+        fs::write(&src1, b"primero").unwrap();
+        let (moved1, created) =
+            move_file_safely_named(&src1, &dest_dir, Some("Factura: Enero / 2026")).unwrap();
+        assert!(created);
+        assert_eq!(moved1.file_name().unwrap(), "Factura Enero  2026.pdf");
+        assert!(!src1.exists());
+        assert_eq!(fs::read(&moved1).unwrap(), b"primero");
+
+        let src2 = dir.path().join("original_2.pdf");
+        fs::write(&src2, b"segundo").unwrap();
+        let (moved2, created2) =
+            move_file_safely_named(&src2, &dest_dir, Some("Factura: Enero / 2026")).unwrap();
+        assert!(!created2);
+        assert_eq!(moved2.file_name().unwrap(), "Factura Enero  2026 (1).pdf");
+        assert_eq!(fs::read(&moved1).unwrap(), b"primero");
+        assert_eq!(fs::read(&moved2).unwrap(), b"segundo");
     }
 }

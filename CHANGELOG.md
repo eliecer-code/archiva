@@ -3,6 +3,15 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
+## [0.2.0] - 2026-12-30 (en rama `feature/v0.2.0-accelerator-and-smart-routing`)
+
+### Añadido
+- **Acelerador y gestor de descargas multi-conexión (`downloader.rs` + vista `Descargas`):** descargas HTTP segmentadas en paralelo (`4`/`8`/`12`/`16` conexiones con `Accept-Ranges: bytes` / `206`), pausa y reanudación real desde `%APPDATA%/Archiva/parts/`, reintentos automáticos, fallback single-stream, métricas en vivo (`MB/s`, ETA, segmentos activos) y guardado directo en la carpeta clasificada.
+- **Reglas inteligentes:** prioridad `dominio de origen (Zone.Identifier NTFS)` → `palabras clave en el nombre` → `extensión` → `carpeta dinámica`, además de opción de subcarpeta automática mensual (`AAAA-MM`) por regla.
+- **Aviso flotante mejorado:** miniatura de imagen (96×96), chip de sitio de origen, renombrado rápido inline (pausa el contador mientras escribes), alerta de duplicados reales por hash `BLAKE3` (`Abrir existente` / `Guardar copia`), chips de carpetas recientes y botón **Extraer ZIP** seguro (con protección zip-slip y sin borrar el `.zip`).
+- **Modo silencioso / No molestar:** archiva automáticamente sin mostrar aviso flotante, accesible desde la barra lateral y la bandeja del sistema.
+- **Búsqueda rápida instantánea (`Ctrl+K` / atajo global `Ctrl+Shift+A`):** paleta sin animaciones para buscar y abrir archivos archivados, descargas o reglas en segundos.
+
 ## [0.1.0] - 2026-12-30
 
 ### Añadido

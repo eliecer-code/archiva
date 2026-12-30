@@ -57,3 +57,10 @@ A calm, high-legibility Nordic wayfinding system that pairs a committed Deep Bal
 - Semantic roles (`role="switch"`, `role="group"`, `role="status"`, `aria-live="polite"`, `aria-checked`, `aria-pressed`) across all interactive controls.
 - Icons drawn consistently from `lucide-react` (`strokeWidth` 1.75–2.0); zero emoji or Unicode icon substitutes.
 - Depth uses soft offset shadows only on the floating `PopupCard` (`0 18px 40px -12px rgba(15, 29, 46, 0.28)`); main workspace relies on 1 px hairlines rather than nested boxes.
+
+## 6. v0.2.0 Additions
+
+- **Downloads Accelerator View (`DownloadsView`):** URL bar, segment selector (`4x`–`16x`), custom destination pill, GPU-only `scaleX` progress bars (`.dl-progress-fill` keyed by `data-status`), and `tabular-nums` telemetry rows (`bytes`, `%`, `MB/s`, `ETA`, active connections).
+- **Instant Quick Search (`QuickSearch`):** Zero entrance/exit animation on `Ctrl+K` / `Ctrl+Shift+A` (Emil Design Engineering keyboard rule), unified lookup across history, downloads, and rules.
+- **Enhanced `PopupCard` (`440 × 332`):** Inline rename input pausing the countdown, `40×40` image thumbnail preview, origin-domain chip, amber `BLAKE3` duplicate alert banner, up to 3 recent custom-folder quick chips, and optional `Extraer ZIP` action.
+- **Smart Rule Composer & Silent Mode:** Inline optional fields for domains, keywords, and `AAAA-MM` monthly subfolders with color-coded micro-chips; rail toggle for `Modo silencioso`.
