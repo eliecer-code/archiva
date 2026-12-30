@@ -37,6 +37,7 @@ const USER_AGENT_STR: &str = "Archiva/0.2.0";
 pub struct DownloadRequestOptions {
     pub custom_dest_dir: Option<String>,
     pub suggested_file_name: Option<String>,
+    pub force_file_name: bool,
     pub cookies: Option<String>,
     pub referer: Option<String>,
     pub user_agent: Option<String>,
@@ -536,7 +537,7 @@ fn is_active_status(status: DownloadStatus) -> bool {
     )
 }
 
-fn validate_http_url(raw: &str) -> anyhow::Result<String> {
+pub(crate) fn validate_http_url(raw: &str) -> anyhow::Result<String> {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
     if !lower.starts_with("http://") && !lower.starts_with("https://") {
@@ -606,7 +607,7 @@ fn folder_display_name(dir: &Path) -> String {
         .unwrap_or_else(|| dir.to_string_lossy().to_string())
 }
 
-fn resolve_destination(
+pub(crate) fn resolve_destination(
     file_name: &str,
     custom_dest_dir: Option<&str>,
     config: &AppConfig,
@@ -677,7 +678,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn sanitize_download_name(raw: &str) -> String {
+pub(crate) fn sanitize_download_name(raw: &str) -> String {
     // Keep only the final path segment to prevent traversal.
     let base = raw
         .rsplit(['/', '\\'])
@@ -896,15 +897,25 @@ fn finalize_file_name(
     cd: Option<&str>,
     content_type: Option<&str>,
     suggested: Option<&str>,
+    force_file_name: bool,
 ) -> String {
-    let base = if cd.is_some() {
-        extract_file_name(final_url, cd)
-    } else if let Some(s) = suggested
+    let sanitized_suggested = suggested
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(sanitize_download_name)
-        .filter(|s| !s.is_empty() && s != "descarga.bin")
-    {
+        .filter(|s| !s.is_empty() && s != "descarga.bin");
+
+    let base = if force_file_name {
+        if let Some(s) = sanitized_suggested {
+            s
+        } else if cd.is_some() {
+            extract_file_name(final_url, cd)
+        } else {
+            extract_file_name(final_url, None)
+        }
+    } else if cd.is_some() {
+        extract_file_name(final_url, cd)
+    } else if let Some(s) = sanitized_suggested {
         s
     } else {
         extract_file_name(final_url, None)
@@ -985,7 +996,13 @@ async fn probe_url(
             let cd = header_str(&resp, &CONTENT_DISPOSITION);
             let ct = header_str(&resp, &CONTENT_TYPE);
             let final_url = resp.url().to_string();
-            let file_name = finalize_file_name(&final_url, cd, ct, opts.suggested_file_name.as_deref());
+            let file_name = finalize_file_name(
+                &final_url,
+                cd,
+                ct,
+                opts.suggested_file_name.as_deref(),
+                opts.force_file_name,
+            );
 
             let opaque_without_meta = cd.is_none()
                 && (!has_file_extension(&file_name) || file_name.len() > 50);
@@ -1051,7 +1068,13 @@ async fn probe_url(
     let cd = header_str(&resp, &CONTENT_DISPOSITION);
     let ct = header_str(&resp, &CONTENT_TYPE);
     let final_url = resp.url().to_string();
-    let file_name = finalize_file_name(&final_url, cd, ct, opts.suggested_file_name.as_deref());
+    let file_name = finalize_file_name(
+        &final_url,
+        cd,
+        ct,
+        opts.suggested_file_name.as_deref(),
+        opts.force_file_name,
+    );
 
     drop(resp);
 
@@ -2589,6 +2612,7 @@ mod tests {
             None,
             Some("video/mp4"),
             None,
+            false,
         );
         assert!(name.ends_with(".mp4"), "expected .mp4 extension in {}", name);
 

@@ -77,6 +77,10 @@ pub struct PendingDownload {
     pub thumbnail_data_url: Option<String>,
     #[serde(default)]
     pub can_extract_zip: bool,
+    #[serde(default)]
+    pub is_remote_download: bool,
+    #[serde(default)]
+    pub download_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,4 +228,6 @@ pub struct MoveResult {
     pub dest_path: String,
     #[serde(default)]
     pub extracted_dir: Option<String>,
+    #[serde(default)]
+    pub started_download: bool,
 }

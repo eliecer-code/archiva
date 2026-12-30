@@ -297,6 +297,8 @@ async fn wait_and_enqueue(
         duplicate_of,
         thumbnail_data_url,
         can_extract_zip,
+        is_remote_download: false,
+        download_url: None,
     };
 
     {

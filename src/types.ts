@@ -45,6 +45,8 @@ export interface PendingDownload {
   duplicate_of: string | null;
   thumbnail_data_url: string | null;
   can_extract_zip: boolean;
+  is_remote_download?: boolean;
+  download_url?: string | null;
 }
 
 export interface HistoryEntry {
@@ -187,6 +189,7 @@ export interface MoveResult {
   folder_name: string;
   dest_path: string;
   extracted_dir: string | null;
+  started_download?: boolean;
 }
 
 export type MainTab = "activity" | "search" | "downloads" | "rules" | "settings";

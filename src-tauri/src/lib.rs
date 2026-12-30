@@ -23,6 +23,7 @@ use organizer::{
     preview_organize_watch_dir, undo_move,
 };
 use smart::extract_zip_safely;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -43,6 +44,7 @@ pub const POPUP_MARGIN_LOGICAL: f64 = 16.0;
 pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub pending: Mutex<Vec<PendingDownload>>,
+    pub pending_remote_requests: Mutex<HashMap<String, bridge::PendingRemoteDownload>>,
     pub history: Mutex<Vec<HistoryEntry>>,
     pub watcher: Mutex<WatcherService>,
     pub downloader: Arc<DownloadManager>,
@@ -216,6 +218,81 @@ fn confirm_pending_move(
             folder_name,
             dest_path,
             extracted_dir: None,
+            started_download: false,
+        });
+    }
+
+    if item.is_remote_download {
+        let remote = state
+            .pending_remote_requests
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?
+            .remove(&item.id)
+            .ok_or_else(|| "La solicitud de descarga ya expiró.".to_string())?;
+
+        let cfg = state
+            .config
+            .lock()
+            .map(|g| g.clone())
+            .map_err(|_| "Estado ocupado".to_string())?;
+
+        let was_custom = custom_dest_dir.is_some();
+        let dest_dir = custom_dest_dir
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&item.suggested_dest_dir));
+        let folder_name = dest_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| item.suggested_folder_name.clone());
+
+        if was_custom {
+            if let Ok(mut cfg_guard) = state.config.lock() {
+                record_recent_custom_dir(&mut cfg_guard, &dest_dir.to_string_lossy());
+                let _ = save_config(&cfg_guard);
+            }
+        }
+
+        let user_renamed = custom_file_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != item.file_name);
+
+        let opts = downloader::DownloadRequestOptions {
+            custom_dest_dir: Some(dest_dir.to_string_lossy().to_string()),
+            suggested_file_name: user_renamed
+                .map(|s| s.to_string())
+                .or(remote.suggested_file_name)
+                .or_else(|| Some(item.file_name.clone())),
+            force_file_name: user_renamed.is_some(),
+            cookies: remote.cookies,
+            referer: remote.referer,
+            user_agent: remote.user_agent,
+        };
+
+        let (on_update, on_complete) = make_downloader_callbacks(app.clone());
+        let segments = cfg.download_segments;
+        if let Err(err) = state.downloader.start_download_with_options(
+            remote.url,
+            segments,
+            opts,
+            cfg,
+            on_update,
+            on_complete,
+        ) {
+            emit_state_updated(&app);
+            return Err(err.to_string());
+        }
+
+        emit_state_updated(&app);
+        return Ok(MoveResult {
+            entry: None,
+            is_preview: false,
+            folder_name,
+            dest_path: dest_dir.join(display_name).to_string_lossy().to_string(),
+            extracted_dir: None,
+            started_download: true,
         });
     }
 
@@ -294,6 +371,7 @@ fn confirm_pending_move(
         folder_name,
         dest_path: final_dest.to_string_lossy().to_string(),
         extracted_dir,
+        started_download: false,
     })
 }
 
@@ -311,7 +389,11 @@ fn dismiss_pending(app: AppHandle, state: State<AppState>, id: String) -> Result
     };
 
     if let Some(item) = removed {
-        if !item.is_preview {
+        if item.is_remote_download {
+            if let Ok(mut remotes) = state.pending_remote_requests.lock() {
+                remotes.remove(&item.id);
+            }
+        } else if !item.is_preview {
             if let Ok(watcher) = state.watcher.lock() {
                 watcher.ignore_temporarily(Path::new(&item.source_path));
             }
@@ -626,6 +708,8 @@ fn trigger_test_popup(app: AppHandle, state: State<AppState>) -> Result<(), Stri
         duplicate_of: None,
         thumbnail_data_url: None,
         can_extract_zip: false,
+        is_remote_download: false,
+        download_url: None,
     };
 
     if let Ok(mut pending) = state.pending.lock() {
@@ -810,6 +894,12 @@ fn show_main_window(app: AppHandle) {
     reveal_main_window(&app);
 }
 
+#[tauri::command]
+fn open_downloads_view(app: AppHandle) {
+    reveal_main_window(&app);
+    let _ = app.emit(bridge::FOCUS_DOWNLOADS_EVENT, ());
+}
+
 pub fn run() {
     let loaded_config = load_config();
     let loaded_history = load_history();
@@ -817,6 +907,7 @@ pub fn run() {
     let app_state = AppState {
         config: Mutex::new(loaded_config.clone()),
         pending: Mutex::new(Vec::new()),
+        pending_remote_requests: Mutex::new(HashMap::new()),
         history: Mutex::new(loaded_history),
         watcher: Mutex::new(WatcherService::new()),
         downloader: Arc::new(DownloadManager::new()),
@@ -1035,6 +1126,7 @@ pub fn run() {
             reveal_file,
             hide_popup,
             show_main_window,
+            open_downloads_view,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Archiva");
