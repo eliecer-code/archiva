@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Archiva",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.archiva.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "node scripts/prepare-bridge.mjs && pnpm build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -28,8 +28,8 @@
         "label": "popup",
         "title": "Archiva — Nueva descarga",
         "url": "index.html#/popup",
-        "width": 424,
-        "height": 264,
+        "width": 440,
+        "height": 332,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -47,6 +47,8 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": ["nsis"],
+    "externalBin": ["binaries/archiva-bridge"],
+    "resources": ["../browser-extension"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

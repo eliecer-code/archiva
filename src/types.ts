@@ -5,6 +5,9 @@ export interface CategoryRule {
   extensions: string[];
   enabled: boolean;
   color_token: string;
+  subfolder_by_month: boolean;
+  domains: string[];
+  keywords: string[];
 }
 
 export interface AppConfig {
@@ -15,6 +18,12 @@ export interface AppConfig {
   minimize_to_tray: boolean;
   autostart_enabled: boolean;
   auto_check_updates: boolean;
+  silent_mode: boolean;
+  download_segments: number;
+  max_concurrent_downloads: number;
+  detect_duplicates: boolean;
+  onboarding_completed: boolean;
+  browser_intercept_enabled: boolean;
   recent_custom_dirs: string[];
   rules: CategoryRule[];
 }
@@ -31,6 +40,10 @@ export interface PendingDownload {
   detected_at: string;
   is_preview: boolean;
   color_token: string;
+  origin_domain: string | null;
+  duplicate_of: string | null;
+  thumbnail_data_url: string | null;
+  can_extract_zip: boolean;
 }
 
 export interface HistoryEntry {
@@ -48,6 +61,36 @@ export interface HistoryEntry {
   color_token: string;
 }
 
+export type DownloadStatus =
+  | "queued"
+  | "probing"
+  | "downloading"
+  | "paused"
+  | "assembling"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface DownloadTaskSnapshot {
+  id: string;
+  url: string;
+  file_name: string;
+  dest_dir: string;
+  folder_name: string;
+  final_path: string | null;
+  total_bytes: number | null;
+  downloaded_bytes: number;
+  speed_bps: number;
+  eta_seconds: number | null;
+  segments_total: number;
+  segments_active: number;
+  supports_ranges: boolean;
+  status: DownloadStatus;
+  error: string | null;
+  created_at: string;
+  color_token: string;
+}
+
 export interface DashboardStats {
   total_organized: number;
   organized_today: number;
@@ -59,6 +102,7 @@ export interface AppSnapshot {
   pending_downloads: PendingDownload[];
   history: HistoryEntry[];
   stats: DashboardStats;
+  downloads: DownloadTaskSnapshot[];
 }
 
 export interface OrganizeReport {
@@ -67,11 +111,46 @@ export interface OrganizeReport {
   entries: HistoryEntry[];
 }
 
+export interface FolderPreviewGroup {
+  folder_name: string;
+  dest_dir: string;
+  color_token: string;
+  will_create_folder: boolean;
+  file_count: number;
+  sample_files: string[];
+}
+
+export interface OrganizePreview {
+  watch_dir: string;
+  total_files: number;
+  folders_to_create: number;
+  groups: FolderPreviewGroup[];
+}
+
+export interface OrganizedFileHit {
+  file_name: string;
+  extension: string;
+  full_path: string;
+  relative_folder: string;
+  size_bytes: number;
+  modified_at: string;
+  color_token: string;
+}
+
+export interface BrowserIntegrationStatus {
+  registered: boolean;
+  bridge_path: string;
+  extension_dir: string;
+  extension_id: string;
+  manifest_path: string;
+}
+
 export interface MoveResult {
   entry: HistoryEntry | null;
   is_preview: boolean;
   folder_name: string;
   dest_path: string;
+  extracted_dir: string | null;
 }
 
-export type MainTab = "activity" | "rules" | "settings";
+export type MainTab = "activity" | "downloads" | "rules" | "settings";

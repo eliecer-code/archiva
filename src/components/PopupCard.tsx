@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Check, FolderOpen, RotateCcw, X } from "lucide-react";
+import { Archive, Check, Copy, FolderOpen, Pencil, RotateCcw, X } from "lucide-react";
 import { baseFolderName, compactPath, formatBytes, isTauriRuntime } from "../lib/format";
 import type { AppSnapshot, MoveResult, PendingDownload } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
@@ -12,6 +12,7 @@ interface DoneState {
   fileName: string;
   folderName: string;
   destPath: string;
+  extractedDir: string | null;
   historyId: string | null;
   isPreview: boolean;
 }
@@ -24,12 +25,20 @@ export function PopupCard() {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [draftName, setDraftName] = useState("");
+  const [committedName, setCommittedName] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
   const [exiting, setExiting] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(6);
 
   const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const activeItemRef = useRef<PendingDownload | null>(null);
+  const isEditingNameRef = useRef(false);
+  const draftNameRef = useRef("");
+  const committedNameRef = useRef<string | null>(null);
+  const cancelRenameRef = useRef(false);
   const remainingMsRef = useRef<number>(6000);
   const totalMsRef = useRef<number>(6000);
   const lastFrameRef = useRef<number | null>(null);
@@ -39,7 +48,36 @@ export function PopupCard() {
   const queueLength = snapshot?.pending_downloads.length ?? 0;
   const watchOrigin = baseFolderName(snapshot?.config.watch_dir ?? "");
   const countdownDurationMs = (snapshot?.config.countdown_seconds ?? 6) * 1000;
-  const isPaused = hovered || focused || dialogOpen || busy;
+  const recentCustomDirs = (snapshot?.config.recent_custom_dirs ?? []).slice(0, 3);
+  const isDuplicate = Boolean(currentItem?.duplicate_of);
+  const isPaused = hovered || focused || dialogOpen || busy || isEditingName;
+  const displayedFileName = currentItem ? (committedName ?? currentItem.file_name) : "";
+
+  useEffect(() => {
+    isEditingNameRef.current = isEditingName;
+  }, [isEditingName]);
+
+  useEffect(() => {
+    draftNameRef.current = draftName;
+  }, [draftName]);
+
+  useEffect(() => {
+    committedNameRef.current = committedName;
+  }, [committedName]);
+
+  // Auto-focus rename input and select basename (before extension) for fast editing
+  useEffect(() => {
+    if (!isEditingName) return;
+    const input = renameInputRef.current;
+    if (!input) return;
+    input.focus();
+    const dotIdx = input.value.lastIndexOf(".");
+    if (dotIdx > 0) {
+      input.setSelectionRange(0, dotIdx);
+    } else {
+      input.select();
+    }
+  }, [isEditingName]);
 
   const hideWindow = useCallback(async () => {
     setExiting(true);
@@ -48,6 +86,9 @@ export function PopupCard() {
       setExiting(false);
       setDone(null);
       setErrorMsg(null);
+      setIsEditingName(false);
+      setCommittedName(null);
+      setDraftName("");
       if (isTauriRuntime()) {
         try {
           await invoke("hide_popup");
@@ -93,7 +134,7 @@ export function PopupCard() {
     }
   }, [currentItem, done]);
 
-  // Reset countdown when active download changes
+  // Reset countdown and rename state when active download changes
   useEffect(() => {
     if (!currentItem) {
       activeItemRef.current = null;
@@ -105,6 +146,9 @@ export function PopupCard() {
     activeItemRef.current = currentItem;
     setDone(null);
     setErrorMsg(null);
+    setIsEditingName(false);
+    setCommittedName(null);
+    setDraftName(currentItem.file_name);
     totalMsRef.current = countdownDurationMs;
     remainingMsRef.current = countdownDurationMs;
     lastFrameRef.current = null;
@@ -114,21 +158,69 @@ export function PopupCard() {
     }
   }, [currentItem, countdownDurationMs]);
 
+  const startRename = useCallback(() => {
+    const item = activeItemRef.current;
+    if (!item || busy) return;
+    cancelRenameRef.current = false;
+    setDraftName(committedNameRef.current ?? item.file_name);
+    setIsEditingName(true);
+  }, [busy]);
+
+  const commitRenameDraft = useCallback(() => {
+    const item = activeItemRef.current;
+    if (!item) {
+      setIsEditingName(false);
+      return;
+    }
+    const trimmed = draftNameRef.current.trim();
+    if (!trimmed) {
+      const fallback = committedNameRef.current ?? item.file_name;
+      setDraftName(fallback);
+    } else if (trimmed === item.file_name) {
+      setCommittedName(null);
+      setDraftName(item.file_name);
+    } else {
+      setCommittedName(trimmed);
+      setDraftName(trimmed);
+    }
+    setIsEditingName(false);
+  }, []);
+
+  const cancelRenameDraft = useCallback(() => {
+    const item = activeItemRef.current;
+    cancelRenameRef.current = true;
+    setDraftName(item ? (committedNameRef.current ?? item.file_name) : "");
+    setIsEditingName(false);
+  }, []);
+
   const handleConfirm = useCallback(
-    async (customDestDir?: string) => {
+    async (customDestDir?: string, extractZip = false) => {
       const item = activeItemRef.current;
       if (!item || busy) return;
+      const rawCandidate = isEditingNameRef.current
+        ? draftNameRef.current
+        : (committedNameRef.current ?? item.file_name);
+      const trimmed = rawCandidate.trim();
+      const effectiveCustomName = trimmed && trimmed !== item.file_name ? trimmed : null;
+      if (isEditingNameRef.current) {
+        setCommittedName(effectiveCustomName);
+        setDraftName(effectiveCustomName ?? item.file_name);
+        setIsEditingName(false);
+      }
       setBusy(true);
       setErrorMsg(null);
       try {
         const result = await invoke<MoveResult>("confirm_pending_move", {
           id: item.id,
           customDestDir: customDestDir ?? null,
+          customFileName: effectiveCustomName,
+          extractZip: Boolean(extractZip),
         });
         setDone({
-          fileName: item.file_name,
+          fileName: result.entry?.file_name ?? effectiveCustomName ?? item.file_name,
           folderName: result.folder_name,
           destPath: result.dest_path,
+          extractedDir: result.extracted_dir ?? null,
           historyId: result.entry?.id ?? null,
           isPreview: result.is_preview,
         });
@@ -145,6 +237,7 @@ export function PopupCard() {
     const item = activeItemRef.current;
     if (!item || busy) return;
     setErrorMsg(null);
+    setIsEditingName(false);
     try {
       await invoke("dismiss_pending", { id: item.id });
       const fresh = await invoke<AppSnapshot>("get_snapshot");
@@ -156,6 +249,17 @@ export function PopupCard() {
       await hideWindow();
     }
   }, [busy, hideWindow]);
+
+  const handleRevealDuplicate = useCallback(async () => {
+    const dupPath = activeItemRef.current?.duplicate_of;
+    if (!dupPath || busy) return;
+    try {
+      await invoke("reveal_file", { path: dupPath });
+    } catch {
+      // ignore
+    }
+    await handleDismiss();
+  }, [busy, handleDismiss]);
 
   const handlePickCustomFolder = useCallback(async () => {
     const item = activeItemRef.current;
@@ -195,7 +299,7 @@ export function PopupCard() {
       return;
     }
     try {
-      await invoke("reveal_file", { path: done.destPath });
+      await invoke("reveal_file", { path: done.extractedDir ?? done.destPath });
     } catch {
       // ignore
     }
@@ -242,7 +346,7 @@ export function PopupCard() {
     return () => window.cancelAnimationFrame(rafId);
   }, [currentItem, done, isPaused, handleConfirm]);
 
-  // Auto-hide confirmation toast after 3.8s unless hovered or more downloads queued
+  // Auto-hide confirmation toast after 3.6s unless hovered or more downloads queued
   useEffect(() => {
     if (!done) return;
     if (doneTimeoutRef.current) {
@@ -268,7 +372,7 @@ export function PopupCard() {
   // Keyboard shortcuts (instant, no animation delay)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (dialogOpen) return;
+      if (dialogOpen || isEditingName) return;
       if (event.key === "Escape") {
         event.preventDefault();
         if (done) {
@@ -276,14 +380,23 @@ export function PopupCard() {
         } else {
           handleDismiss();
         }
-      } else if (event.key === "Enter" && currentItem && !done) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const isInteractiveTarget =
+        target?.tagName === "BUTTON" ||
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.tagName === "A";
+      if (event.key === "Enter" && currentItem && !done && !isInteractiveTarget) {
         event.preventDefault();
         handleConfirm();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentItem, done, dialogOpen, handleConfirm, handleDismiss, hideWindow]);
+  }, [currentItem, done, dialogOpen, isEditingName, handleConfirm, handleDismiss, hideWindow]);
 
   if (!currentItem && !done) {
     return <div className="popup-stage" />;
@@ -367,7 +480,9 @@ export function PopupCard() {
                     <span>
                       {done.isPreview
                         ? `Simulado en ${done.folderName}`
-                        : `Guardado en ${done.folderName}`}
+                        : done.extractedDir
+                          ? `Guardado y extraído en ${baseFolderName(done.extractedDir)}`
+                          : `Guardado en ${done.folderName}`}
                     </span>
                   </div>
                 </div>
@@ -402,15 +517,74 @@ export function PopupCard() {
           <>
             <div className="popup-body">
               <div className="popup-file-row">
-                <CategoryBadge colorToken={currentItem.color_token} size="lg" />
+                {currentItem.thumbnail_data_url ? (
+                  <img
+                    className="popup-thumb"
+                    src={currentItem.thumbnail_data_url}
+                    alt=""
+                  />
+                ) : (
+                  <CategoryBadge colorToken={currentItem.color_token} size="lg" />
+                )}
                 <div className="popup-file-info">
-                  <h2 className="popup-file-name" title={currentItem.file_name}>
-                    {currentItem.file_name}
-                  </h2>
+                  {isEditingName ? (
+                    <input
+                      ref={renameInputRef}
+                      type="text"
+                      className="input popup-rename-input"
+                      value={draftName}
+                      aria-label="Nuevo nombre de archivo"
+                      onChange={(e) => setDraftName(e.target.value)}
+                      onBlur={() => {
+                        if (cancelRenameRef.current) {
+                          cancelRenameRef.current = false;
+                          return;
+                        }
+                        commitRenameDraft();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          commitRenameDraft();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelRenameDraft();
+                        }
+                      }}
+                    />
+                  ) : (
+                    <div className="popup-file-name-row">
+                      <h2 className="popup-file-name" title={displayedFileName}>
+                        {displayedFileName}
+                      </h2>
+                      <button
+                        type="button"
+                        className="icon-btn popup-rename-btn"
+                        onClick={startRename}
+                        title="Renombrar antes de guardar"
+                        aria-label="Renombrar archivo"
+                        disabled={busy}
+                      >
+                        <Pencil size={13} strokeWidth={1.9} />
+                      </button>
+                    </div>
+                  )}
                   <div className="popup-file-meta">
-                    <span>{currentItem.extension ? `.${currentItem.extension.toUpperCase()}` : "SIN EXT"}</span>
+                    <span>
+                      {currentItem.extension ? `.${currentItem.extension.toUpperCase()}` : "SIN EXT"}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span>{formatBytes(currentItem.size_bytes)}</span>
+                    {currentItem.origin_domain && (
+                      <span
+                        className="popup-origin-chip"
+                        title={`Descargado desde ${currentItem.origin_domain}`}
+                      >
+                        desde {currentItem.origin_domain}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -426,6 +600,43 @@ export function PopupCard() {
                 </span>
               </div>
 
+              {currentItem.duplicate_of && (
+                <div className="popup-dup-banner" role="status">
+                  <span className="popup-dup-text">
+                    <Copy size={13} strokeWidth={2} aria-hidden="true" />
+                    Ya existe una copia idéntica en el destino
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm popup-dup-btn"
+                    onClick={handleRevealDuplicate}
+                    disabled={busy}
+                  >
+                    Abrir existente
+                  </button>
+                </div>
+              )}
+
+              {recentCustomDirs.length > 0 && (
+                <div className="popup-quick-row">
+                  <span className="popup-quick-label">Recientes:</span>
+                  <div className="popup-quick-chips">
+                    {recentCustomDirs.map((dir) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        className="popup-quick-chip"
+                        title={dir}
+                        disabled={busy}
+                        onClick={() => handleConfirm(dir)}
+                      >
+                        {baseFolderName(dir)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {errorMsg && <div className="popup-error">{errorMsg}</div>}
 
               <div className="popup-actions">
@@ -435,8 +646,19 @@ export function PopupCard() {
                   onClick={() => handleConfirm()}
                   disabled={busy}
                 >
-                  Guardar aquí
+                  {isDuplicate ? "Guardar copia" : "Guardar aquí"}
                 </button>
+                {currentItem.can_extract_zip && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleConfirm(undefined, true)}
+                    disabled={busy}
+                  >
+                    <Archive size={13} strokeWidth={1.85} />
+                    Extraer ZIP
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary"

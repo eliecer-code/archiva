@@ -3,6 +3,20 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
+## [0.2.0] - 2026-12-30
+
+### Añadido
+- **Acelerador y gestor de descargas multi-conexión (`downloader.rs` + vista `Descargas`):** descargas HTTP segmentadas en paralelo (`4`/`8`/`12`/`16` conexiones con `Accept-Ranges: bytes` / `206`), pausa y reanudación real desde `%APPDATA%/Archiva/parts/`, reintentos automáticos, fallback single-stream, métricas en vivo (`MB/s`, ETA, segmentos activos) y guardado directo en la carpeta clasificada.
+- **Reglas inteligentes:** prioridad `dominio de origen (Zone.Identifier NTFS)` → `palabras clave en el nombre` → `extensión` → `carpeta dinámica`, además de opción de subcarpeta automática mensual (`AAAA-MM`) por regla.
+- **Aviso flotante mejorado:** miniatura de imagen (96×96), chip de sitio de origen, renombrado rápido inline (pausa el contador mientras escribes), alerta de duplicados reales por hash `BLAKE3` (`Abrir existente` / `Guardar copia`), chips de carpetas recientes y botón **Extraer ZIP** seguro (con protección zip-slip y sin borrar el `.zip`).
+- **Modo silencioso / No molestar:** archiva automáticamente sin mostrar aviso flotante, accesible desde la barra lateral y la bandeja del sistema.
+- **Búsqueda rápida instantánea (`Ctrl+K` / atajo global `Ctrl+Shift+A`):** paleta sin animaciones para buscar y abrir archivos archivados, descargas o reglas en segundos.
+- **Aviso automático de actualizaciones con novedades (`UpdateDialog`):** cuando hay una nueva versión publicada, se abre un diálogo con las notas reales extraídas de `CHANGELOG.md`, barra de progreso y botón **Actualizar y reiniciar**.
+- **Recorrido inicial con vista previa real (`OnboardingFlow`):** al instalar Archiva por primera vez, muestra exactamente cuántos archivos sueltos hay en `Descargas`, qué carpetas se crearán y permite organizarlos en 1 clic u omitirlo (también repetible desde **Preferencias → Ver recorrido**).
+- **Búsqueda real en carpetas organizadas (`search.rs`):** tanto la búsqueda rápida (`Ctrl+K` / `Ctrl+Shift+A`) como la barra de búsqueda de **Actividad** ahora recorren en disco todas tus carpetas y subcarpetas organizadas (incluyendo subcarpetas mensuales `AAAA-MM` y carpetas personalizadas recientes), ignorando acentos y archivos temporales, con botones directos para **Abrir** archivo, **Mostrar carpeta** o **Copiar ruta**.
+- **Intercepción tipo IDM desde Chrome, Edge y Brave (`bridge.rs` + `native_host.rs` + `archiva-bridge.exe` + `browser-extension/`):** al instalar la extensión incluida, cada clic de descarga en el navegador cancela la descarga lenta del navegador y la envía con sus cookies de sesión y `Referer` directamente al motor acelerador multi-conexión de Archiva.
+- **Optimización de alto rendimiento del motor de descargas:** archivo único preasignado (`payload.part`) con escrituras posicionales `seek_write` en búfer de `512 KiB` (0 ms de ensamblado, sin recopiar), clientes HTTP/2 dedicados por trabajador con ventanas `4 MiB`/`16 MiB` y `tcp_nodelay`, *work-stealing* dinámico estilo IDM, degradación elegante ante límites `429`/`503`, evento IPC ligero `archiva:downloads-updated` y captura del nombre real del archivo mediante `onDeterminingFilename` + inferencia MIME (`video/mp4` → `.mp4`).
+
 ## [0.1.0] - 2026-12-30
 
 ### Añadido

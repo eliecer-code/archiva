@@ -1,7 +1,9 @@
-use crate::classifier::{classify_file, is_ignored_file};
-use crate::models::{AppConfig, HistoryEntry};
+use crate::classifier::{classify_file_with_origin, is_ignored_file};
+use crate::models::{AppConfig, FolderPreviewGroup, HistoryEntry, OrganizePreview};
+use crate::smart::read_origin_domain;
 use anyhow::{bail, Context};
 use chrono::Local;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -32,9 +34,42 @@ pub fn resolve_unique_path(dest_dir: &Path, file_name: &str) -> PathBuf {
     }
 }
 
+pub fn sanitize_file_name(name: &str, original_ext: &str) -> String {
+    let cleaned_base: String = name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let cleaned = cleaned_base.trim().trim_end_matches(['.', ' ']);
+
+    let ext = original_ext.trim().trim_start_matches('.');
+    if cleaned.is_empty() {
+        return if ext.is_empty() {
+            "archivo".to_string()
+        } else {
+            format!("archivo.{}", ext)
+        };
+    }
+
+    let has_extension = Path::new(cleaned)
+        .extension()
+        .map(|e| !e.is_empty())
+        .unwrap_or(false);
+    if !has_extension && !ext.is_empty() {
+        format!("{}.{}", cleaned, ext)
+    } else {
+        cleaned.to_string()
+    }
+}
+
 /// Safely moves a file into `dest_dir` without ever deleting or overwriting data.
+/// When `custom_file_name` is provided, sanitizes it and preserves the original extension if omitted.
 /// Returns `(final_destination_path, created_new_folder)`.
-pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathBuf, bool)> {
+pub fn move_file_safely_named(
+    source: &Path,
+    dest_dir: &Path,
+    custom_file_name: Option<&str>,
+) -> anyhow::Result<(PathBuf, bool)> {
     if !source.exists() {
         bail!("El archivo de origen ya no existe: {:?}", source);
     }
@@ -42,10 +77,18 @@ pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathB
         bail!("No se mueven carpetas automáticamente: {:?}", source);
     }
 
-    let file_name = source
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .context("El archivo no tiene un nombre válido")?;
+    let original_ext = source
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let file_name = match custom_file_name {
+        Some(custom) if !custom.trim().is_empty() => sanitize_file_name(custom, &original_ext),
+        _ => source
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .context("El archivo no tiene un nombre válido")?,
+    };
 
     let created_folder = !dest_dir.exists();
     if created_folder {
@@ -55,9 +98,14 @@ pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathB
 
     let final_dest = resolve_unique_path(dest_dir, &file_name);
 
-    // If source and destination are identical paths, treat as no-op.
+    // If source and destination are identical paths and names, treat as no-op.
     if let (Ok(src_can), Ok(dst_dir_can)) = (fs::canonicalize(source), fs::canonicalize(dest_dir)) {
-        if src_can.parent() == Some(dst_dir_can.as_path()) {
+        if src_can.parent() == Some(dst_dir_can.as_path())
+            && src_can
+                .file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case(&file_name))
+                .unwrap_or(false)
+        {
             return Ok((source.to_path_buf(), false));
         }
     }
@@ -112,6 +160,12 @@ pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathB
             Ok((final_dest, created_folder))
         }
     }
+}
+
+/// Safely moves a file into `dest_dir` without ever deleting or overwriting data.
+/// Returns `(final_destination_path, created_new_folder)`.
+pub fn move_file_safely(source: &Path, dest_dir: &Path) -> anyhow::Result<(PathBuf, bool)> {
+    move_file_safely_named(source, dest_dir, None)
 }
 
 pub fn undo_move(entry: &HistoryEntry) -> anyhow::Result<PathBuf> {
@@ -178,7 +232,10 @@ pub fn organize_all_in_watch_dir(config: &AppConfig) -> anyhow::Result<Vec<Histo
         if is_ignored_file(&path) {
             continue;
         }
-        let Some(classification) = classify_file(&path, config) else {
+        let origin = read_origin_domain(&path);
+        let Some(classification) =
+            classify_file_with_origin(&path, origin.as_deref(), config)
+        else {
             continue;
         };
         let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -198,6 +255,70 @@ pub fn organize_all_in_watch_dir(config: &AppConfig) -> anyhow::Result<Vec<Histo
     }
 
     Ok(entries)
+}
+
+/// Strictly read-only dry-run preview of what `organize_all_in_watch_dir` would do.
+pub fn preview_organize_watch_dir(config: &AppConfig) -> anyhow::Result<OrganizePreview> {
+    let watch_dir = Path::new(&config.watch_dir);
+    if !watch_dir.exists() {
+        bail!("La carpeta vigilada no existe: {:?}", watch_dir);
+    }
+
+    let read_dir = fs::read_dir(watch_dir)
+        .with_context(|| format!("No se pudo leer {:?}", watch_dir))?;
+
+    let mut grouped: HashMap<String, FolderPreviewGroup> = HashMap::new();
+    let mut total_files = 0usize;
+
+    for item in read_dir.flatten() {
+        let path = item.path();
+        if is_ignored_file(&path) {
+            continue;
+        }
+        let origin = read_origin_domain(&path);
+        let Some(classification) =
+            classify_file_with_origin(&path, origin.as_deref(), config)
+        else {
+            continue;
+        };
+
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "archivo".to_string());
+
+        let key = classification.dest_dir.to_string_lossy().to_string();
+        let entry = grouped.entry(key.clone()).or_insert_with(|| FolderPreviewGroup {
+            folder_name: classification.folder_name.clone(),
+            dest_dir: key,
+            color_token: classification.color_token.clone(),
+            will_create_folder: classification.will_create_folder,
+            file_count: 0,
+            sample_files: Vec::new(),
+        });
+
+        entry.file_count += 1;
+        if entry.sample_files.len() < 4 {
+            entry.sample_files.push(file_name);
+        }
+        total_files += 1;
+    }
+
+    let mut groups: Vec<FolderPreviewGroup> = grouped.into_values().collect();
+    groups.sort_by(|a, b| {
+        b.file_count
+            .cmp(&a.file_count)
+            .then_with(|| a.folder_name.to_lowercase().cmp(&b.folder_name.to_lowercase()))
+    });
+
+    let folders_to_create = groups.iter().filter(|g| g.will_create_folder).count();
+
+    Ok(OrganizePreview {
+        watch_dir: config.watch_dir.clone(),
+        total_files,
+        folders_to_create,
+        groups,
+    })
 }
 
 #[cfg(test)]
@@ -271,5 +392,63 @@ mod tests {
         assert!(dir.path().join("Archivos XYZ").join("c.xyz").exists());
         assert!(dir.path().join("parcial.crdownload").exists());
         assert!(dir.path().join("Subcarpeta").exists());
+    }
+
+    #[test]
+    fn preview_organize_groups_without_moving_files() {
+        let dir = tempdir().unwrap();
+        let mut cfg = default_config();
+        cfg.watch_dir = dir.path().to_string_lossy().to_string();
+
+        fs::write(dir.path().join("uno.pdf"), b"pdf1").unwrap();
+        fs::write(dir.path().join("dos.pdf"), b"pdf2").unwrap();
+        fs::write(dir.path().join("foto.png"), b"png").unwrap();
+        fs::write(dir.path().join("baja.crdownload"), b"tmp").unwrap();
+        fs::create_dir(dir.path().join("Imágenes")).unwrap();
+
+        let preview = preview_organize_watch_dir(&cfg).unwrap();
+        assert_eq!(preview.total_files, 3);
+        assert_eq!(preview.groups.len(), 2);
+        assert_eq!(preview.folders_to_create, 1); // Documentos PDF is new; Imágenes already exists
+        assert_eq!(preview.groups[0].folder_name, "Documentos PDF");
+        assert_eq!(preview.groups[0].file_count, 2);
+        assert!(preview.groups[0].will_create_folder);
+        assert_eq!(preview.groups[1].folder_name, "Imágenes");
+        assert!(!preview.groups[1].will_create_folder);
+
+        // Strictly read-only: files remain untouched in root
+        assert!(dir.path().join("uno.pdf").exists());
+        assert!(dir.path().join("dos.pdf").exists());
+        assert!(dir.path().join("foto.png").exists());
+        assert!(!dir.path().join("Documentos PDF").exists());
+    }
+
+    #[test]
+    fn sanitize_and_rename_on_move_preserves_ext_and_avoids_collision() {
+        assert_eq!(sanitize_file_name("  mi:archivo*nuevo?  ", "pdf"), "miarchivonuevo.pdf");
+        assert_eq!(sanitize_file_name("reporte.final", "pdf"), "reporte.final");
+        assert_eq!(sanitize_file_name("\\/:*?\"<>| ... ", "zip"), "archivo.zip");
+        assert_eq!(sanitize_file_name("sin_ext", ""), "sin_ext");
+
+        let dir = tempdir().unwrap();
+        let dest_dir = dir.path().join("Documentos PDF");
+
+        let src1 = dir.path().join("original_1.pdf");
+        fs::write(&src1, b"primero").unwrap();
+        let (moved1, created) =
+            move_file_safely_named(&src1, &dest_dir, Some("Factura: Enero / 2026")).unwrap();
+        assert!(created);
+        assert_eq!(moved1.file_name().unwrap(), "Factura Enero  2026.pdf");
+        assert!(!src1.exists());
+        assert_eq!(fs::read(&moved1).unwrap(), b"primero");
+
+        let src2 = dir.path().join("original_2.pdf");
+        fs::write(&src2, b"segundo").unwrap();
+        let (moved2, created2) =
+            move_file_safely_named(&src2, &dest_dir, Some("Factura: Enero / 2026")).unwrap();
+        assert!(!created2);
+        assert_eq!(moved2.file_name().unwrap(), "Factura Enero  2026 (1).pdf");
+        assert_eq!(fs::read(&moved1).unwrap(), b"primero");
+        assert_eq!(fs::read(&moved2).unwrap(), b"segundo");
     }
 }
