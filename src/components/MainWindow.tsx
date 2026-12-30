@@ -40,6 +40,7 @@ import type {
   MainTab,
   OrganizeReport,
   OrganizedFileHit,
+  BrowserIntegrationStatus,
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
 import { RoutePill } from "./RoutePill";
@@ -102,6 +103,10 @@ export function MainWindow() {
   const [searchingFolders, setSearchingFolders] = useState(false);
   const folderSearchReqRef = useRef(0);
 
+  // Browser native messaging status (IDM-style interception)
+  const [browserStatus, setBrowserStatus] = useState<BrowserIntegrationStatus | null>(null);
+  const [registeringHost, setRegisteringHost] = useState(false);
+
   const loadSnapshot = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
@@ -121,6 +126,7 @@ export function MainWindow() {
 
     let unlistenState: (() => void) | undefined;
     let unlistenSearch: (() => void) | undefined;
+    let unlistenDownloads: (() => void) | undefined;
     listen<AppSnapshot>("archiva:state-updated", (event) => {
       setSnapshot(event.payload);
     }).then((fn) => {
@@ -131,10 +137,20 @@ export function MainWindow() {
     }).then((fn) => {
       unlistenSearch = fn;
     });
+    listen("archiva:focus-downloads", () => {
+      setActiveTab("downloads");
+    }).then((fn) => {
+      unlistenDownloads = fn;
+    });
+
+    invoke<BrowserIntegrationStatus>("get_browser_integration_status")
+      .then((st) => setBrowserStatus(st))
+      .catch(() => {});
 
     return () => {
       unlistenState?.();
       unlistenSearch?.();
+      unlistenDownloads?.();
     };
   }, [loadSnapshot]);
 
@@ -360,6 +376,36 @@ export function MainWindow() {
       setNotice({
         tone: "error",
         text: typeof err === "string" ? err : "No se pudo abrir la carpeta.",
+      });
+    }
+  };
+
+  const handleRegisterHost = async () => {
+    setRegisteringHost(true);
+    try {
+      const st = await invoke<BrowserIntegrationStatus>("register_browser_integration");
+      setBrowserStatus(st);
+      setNotice({
+        tone: "success",
+        text: "Puente nativo registrado para Chrome, Edge y Brave.",
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: typeof err === "string" ? err : "No se pudo registrar el puente nativo.",
+      });
+    } finally {
+      setRegisteringHost(false);
+    }
+  };
+
+  const handleOpenExtensionFolder = async () => {
+    try {
+      await invoke("open_extension_folder");
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: typeof err === "string" ? err : "No se encontró la carpeta de la extensión.",
       });
     }
   };
@@ -973,6 +1019,7 @@ export function MainWindow() {
                 defaultSegments={config.download_segments}
                 watchDir={config.watch_dir}
                 onNotify={(tone, text) => setNotice({ tone, text })}
+                onOpenBrowserSettings={() => setActiveTab("settings")}
               />
             )}
 
@@ -1320,6 +1367,74 @@ export function MainWindow() {
                     >
                       <span className="switch-thumb" />
                     </button>
+                  </div>
+                </section>
+
+                <section className="surface-panel" aria-label="Integración con navegadores">
+                  <div className="panel-head">
+                    <span className="panel-head-title">Integración con navegadores (modo IDM)</span>
+                    <span className="panel-head-meta">
+                      {browserStatus?.registered ? "Puente registrado" : "Pendiente de registro"}
+                    </span>
+                  </div>
+
+                  <div className="setting-row">
+                    <div className="setting-copy">
+                      <span className="setting-title">
+                        Interceptar descargas de Chrome, Edge y Brave
+                      </span>
+                      <span className="setting-desc">
+                        Cuando haces clic en una descarga, el navegador la cancela y Archiva la
+                        descarga directamente en paralelo (conservando cookies de sesión).
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="switch"
+                      role="switch"
+                      aria-checked={config.browser_intercept_enabled}
+                      data-checked={config.browser_intercept_enabled}
+                      onClick={() =>
+                        saveConfig({
+                          ...config,
+                          browser_intercept_enabled: !config.browser_intercept_enabled,
+                        })
+                      }
+                    >
+                      <span className="switch-thumb" />
+                    </button>
+                  </div>
+
+                  <div className="setting-row">
+                    <div className="setting-copy">
+                      <span className="setting-title">Extensión de navegador</span>
+                      <span className="setting-desc">
+                        1. Abre <code>chrome://extensions</code> o <code>edge://extensions</code> ·
+                        2. Activa <strong>Modo desarrollador</strong> · 3. Pulsa{" "}
+                        <strong>Cargar descomprimida</strong> y elige esta carpeta.
+                      </span>
+                      {browserStatus?.extension_dir && (
+                        <span className="setting-path">{browserStatus.extension_dir}</span>
+                      )}
+                    </div>
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void handleRegisterHost()}
+                        disabled={registeringHost}
+                      >
+                        {registeringHost ? "Registrando…" : "Re-registrar host"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void handleOpenExtensionFolder()}
+                      >
+                        <FolderOpen size={13} strokeWidth={1.85} />
+                        Abrir carpeta
+                      </button>
+                    </div>
                   </div>
                 </section>
 

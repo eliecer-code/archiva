@@ -14,6 +14,7 @@ Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.
 - **Aviso automático de actualizaciones con novedades (`UpdateDialog`):** cuando hay una nueva versión publicada, se abre un diálogo con las notas reales extraídas de `CHANGELOG.md`, barra de progreso y botón **Actualizar y reiniciar**.
 - **Recorrido inicial con vista previa real (`OnboardingFlow`):** al instalar Archiva por primera vez, muestra exactamente cuántos archivos sueltos hay en `Descargas`, qué carpetas se crearán y permite organizarlos en 1 clic u omitirlo (también repetible desde **Preferencias → Ver recorrido**).
 - **Búsqueda real en carpetas organizadas (`search.rs`):** tanto la búsqueda rápida (`Ctrl+K` / `Ctrl+Shift+A`) como la barra de búsqueda de **Actividad** ahora recorren en disco todas tus carpetas y subcarpetas organizadas (incluyendo subcarpetas mensuales `AAAA-MM` y carpetas personalizadas recientes), ignorando acentos y archivos temporales, con botones directos para **Abrir** archivo, **Mostrar carpeta** o **Copiar ruta**.
+- **Intercepción tipo IDM desde Chrome, Edge y Brave (`bridge.rs` + `native_host.rs` + `archiva-bridge.exe` + `browser-extension/`):** al instalar la extensión incluida, cada clic de descarga en el navegador cancela la descarga lenta del navegador y la envía con sus cookies de sesión y `Referer` directamente al motor acelerador multi-conexión de Archiva.
 
 ## [0.1.0] - 2026-12-30
 

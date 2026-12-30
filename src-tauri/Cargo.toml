@@ -9,6 +9,14 @@ edition = "2021"
 name = "archiva_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "archiva"
+path = "src/main.rs"
+
+[[bin]]
+name = "archiva-bridge"
+path = "src/bin/archiva_bridge.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -38,3 +46,6 @@ anyhow = "1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"

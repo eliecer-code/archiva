@@ -38,5 +38,8 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - name: Build native messaging bridge sidecar
+        run: node scripts/prepare-bridge.mjs
+
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

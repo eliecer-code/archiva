@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Archiva — Acelerador de descargas",
+  "version": "0.2.0",
+  "description": "Intercepta descargas de Chrome, Edge y Brave y las acelera directamente dentro de Archiva (multi-conexión y organización automática).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0fa+3n5W5Y/5jY+14z9qdZi2ek5IWeDBjaXDwP6vHRemWvJojHZhkkx4fm1fdBHAdgsRxTwh8+oRA51KUDInY7BQQOzfbAiTAaYCPwS6HAtMIrTRltOJD4pzflDFugJun2P80BNaXc6aBV+y0GAw9jy1ilGsHxV5U3yN3qcMAddbsMXBMOjb95T4n2Sy8svy+kt3vW1k9tF2wCYhefyVlUsfHYj8IBedraWln+2In0WIGoUFJFi5foeqrJbvcdNzaGB2WCRAAOU8bRX9jgrsyaSq/NiZi09zw3UzuPcYIbYbt+fqyT7VdNsmSkHbKmxbgw9MGJbKtxP9/aXzPB90PQIDAQAB",
+  "permissions": [
+    "downloads",
+    "cookies",
+    "nativeMessaging",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "32": "icons/32x32.png",
+    "128": "icons/128x128.png"
+  },
+  "action": {
+    "default_title": "Archiva",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icons/32x32.png",
+      "128": "icons/128x128.png"
+    }
+  }
+}

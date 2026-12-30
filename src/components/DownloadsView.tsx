@@ -24,6 +24,7 @@ interface DownloadsViewProps {
   defaultSegments: number;
   watchDir: string;
   onNotify: (tone: "success" | "error" | "info", text: string) => void;
+  onOpenBrowserSettings?: () => void;
 }
 
 const SEGMENT_PRESETS = [4, 8, 12, 16] as const;
@@ -88,6 +89,7 @@ export function DownloadsView({
   defaultSegments,
   watchDir,
   onNotify,
+  onOpenBrowserSettings,
 }: DownloadsViewProps) {
   const [url, setUrl] = useState("");
   const [segments, setSegments] = useState<number>(() => snapSegments(defaultSegments));
@@ -311,10 +313,20 @@ export function DownloadsView({
             </div>
             <h3 className="empty-title">Sin descargas activas</h3>
             <p className="empty-desc">
-              Pega un enlace HTTP o HTTPS para descargar en paralelo con pausa y reanudación
-              automáticas. Al terminar, Archiva guarda el archivo directamente en su carpeta
-              clasificada.
+              Pega un enlace HTTP o HTTPS aquí o activa la extensión de Chrome, Edge o Brave para
+              que Archiva intercepte cada descarga del navegador automáticamente (modo IDM).
             </p>
+            {onOpenBrowserSettings && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={onOpenBrowserSettings}
+                >
+                  Configurar navegador
+                </button>
+              </div>
+            )}
             <div className="dl-empty-points">
               <span className="dl-empty-point">
                 <Zap size={13} strokeWidth={1.75} aria-hidden="true" />

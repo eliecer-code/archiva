@@ -48,6 +48,8 @@ pub struct AppConfig {
     pub detect_duplicates: bool,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default = "default_true")]
+    pub browser_intercept_enabled: bool,
     pub recent_custom_dirs: Vec<String>,
     pub rules: Vec<CategoryRule>,
 }
@@ -176,6 +178,15 @@ pub struct OrganizedFileHit {
     pub size_bytes: u64,
     pub modified_at: String,
     pub color_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserIntegrationStatus {
+    pub registered: bool,
+    pub bridge_path: String,
+    pub extension_dir: String,
+    pub extension_id: String,
+    pub manifest_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

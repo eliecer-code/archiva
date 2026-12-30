@@ -1,7 +1,9 @@
+mod bridge;
 mod classifier;
 mod config;
 mod downloader;
 mod models;
+mod native_host;
 mod organizer;
 mod search;
 mod smart;
@@ -13,8 +15,8 @@ use config::{
 };
 use downloader::{CompletedDownload, DownloadManager, OnCompleteCallback, OnUpdateCallback};
 use models::{
-    AppConfig, AppSnapshot, DownloadTaskSnapshot, HistoryEntry, MoveResult, OrganizePreview,
-    OrganizeReport, OrganizedFileHit, PendingDownload,
+    AppConfig, AppSnapshot, BrowserIntegrationStatus, DownloadTaskSnapshot, HistoryEntry,
+    MoveResult, OrganizePreview, OrganizeReport, OrganizedFileHit, PendingDownload,
 };
 use organizer::{
     build_history_entry, move_file_safely_named, organize_all_in_watch_dir,
@@ -73,7 +75,7 @@ fn build_snapshot(state: &AppState) -> AppSnapshot {
     }
 }
 
-fn make_downloader_callbacks(app: AppHandle) -> (OnUpdateCallback, OnCompleteCallback) {
+pub fn make_downloader_callbacks(app: AppHandle) -> (OnUpdateCallback, OnCompleteCallback) {
     let app_upd = app.clone();
     let on_update: OnUpdateCallback = Arc::new(move |_snaps| {
         emit_state_updated(&app_upd);
@@ -134,7 +136,7 @@ pub fn show_and_position_popup(app: &AppHandle) {
     let _ = popup.set_always_on_top(true);
 }
 
-fn reveal_main_window(app: &AppHandle) {
+pub fn reveal_main_window(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
@@ -633,6 +635,26 @@ async fn search_organized_files(
 }
 
 #[tauri::command]
+fn get_browser_integration_status(app: AppHandle) -> BrowserIntegrationStatus {
+    native_host::get_status(&app)
+}
+
+#[tauri::command]
+fn register_browser_integration(app: AppHandle) -> Result<BrowserIntegrationStatus, String> {
+    native_host::register_native_messaging_host().map_err(|e| e.to_string())?;
+    Ok(native_host::get_status(&app))
+}
+
+#[tauri::command]
+fn open_extension_folder(app: AppHandle) -> Result<(), String> {
+    let dir = native_host::resolve_extension_dir(&app);
+    if !dir.exists() {
+        return Err("No se encontró la carpeta de la extensión.".to_string());
+    }
+    open_folder(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 fn open_file_default(path: String) -> Result<(), String> {
     let target = PathBuf::from(&path);
     if !target.exists() {
@@ -879,6 +901,10 @@ pub fn run() {
                 Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyA);
             let _ = handle.global_shortcut().register(quick_shortcut);
 
+            // Register Windows Native Messaging host & start local browser bridge
+            let _ = native_host::register_native_messaging_host();
+            bridge::start_bridge_server(handle.clone());
+
             // Hide main window if launched with --minimized (autostart)
             let launched_minimized = std::env::args().any(|a| a == "--minimized");
             if launched_minimized {
@@ -924,6 +950,9 @@ pub fn run() {
             cancel_download,
             retry_download,
             remove_download_record,
+            get_browser_integration_status,
+            register_browser_integration,
+            open_extension_folder,
             search_organized_files,
             open_file_default,
             open_folder,

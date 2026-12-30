@@ -6,7 +6,8 @@ use anyhow::{anyhow, bail, Context};
 use chrono::Local;
 use futures_util::StreamExt;
 use reqwest::header::{
-    ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE, USER_AGENT,
+    ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, COOKIE, RANGE, REFERER,
+    USER_AGENT,
 };
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,15 @@ const MAX_RETRIES: u32 = 3;
 const TICK_INTERVAL_MS: u64 = 220;
 const IO_BUF_SIZE: usize = 256 * 1024;
 const USER_AGENT_STR: &str = "Archiva/0.2.0";
+
+#[derive(Debug, Clone, Default)]
+pub struct DownloadRequestOptions {
+    pub custom_dest_dir: Option<String>,
+    pub suggested_file_name: Option<String>,
+    pub cookies: Option<String>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct CompletedDownload {
@@ -72,6 +82,7 @@ struct ManagerInner {
     parts_root: PathBuf,
     tasks: Mutex<Vec<DownloadTaskSnapshot>>,
     custom_dirs: Mutex<HashMap<String, Option<String>>>,
+    request_headers: Mutex<HashMap<String, DownloadRequestOptions>>,
     active: Mutex<HashMap<String, ActiveHandle>>,
     next_run_id: AtomicU64,
     client: Client,
@@ -130,6 +141,7 @@ impl DownloadManager {
                 parts_root,
                 tasks: Mutex::new(tasks),
                 custom_dirs: Mutex::new(HashMap::new()),
+                request_headers: Mutex::new(HashMap::new()),
                 active: Mutex::new(HashMap::new()),
                 next_run_id: AtomicU64::new(1),
                 client,
@@ -154,13 +166,44 @@ impl DownloadManager {
         on_update: OnUpdateCallback,
         on_complete: OnCompleteCallback,
     ) -> anyhow::Result<DownloadTaskSnapshot> {
+        self.start_download_with_options(
+            url,
+            requested_segments,
+            DownloadRequestOptions {
+                custom_dest_dir,
+                ..Default::default()
+            },
+            config,
+            on_update,
+            on_complete,
+        )
+    }
+
+    pub fn start_download_with_options(
+        &self,
+        url: String,
+        requested_segments: u32,
+        options: DownloadRequestOptions,
+        config: AppConfig,
+        on_update: OnUpdateCallback,
+        on_complete: OnCompleteCallback,
+    ) -> anyhow::Result<DownloadTaskSnapshot> {
         let trimmed_url = validate_http_url(&url)?;
         let segments_total = requested_segments.clamp(MIN_SEGMENTS, MAX_SEGMENTS);
-        let custom_dir = custom_dest_dir
+        let custom_dir = options
+            .custom_dest_dir
+            .clone()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let initial_name = extract_file_name(&trimmed_url, None);
+        let initial_name = options
+            .suggested_file_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sanitize_download_name)
+            .filter(|s| !s.is_empty() && s != "descarga.bin")
+            .unwrap_or_else(|| extract_file_name(&trimmed_url, None));
         let (dest_dir, folder_name, color_token) =
             resolve_destination(&initial_name, custom_dir.as_deref(), &config);
 
@@ -197,6 +240,9 @@ impl DownloadManager {
 
         if let Ok(mut custom_map) = self.inner.custom_dirs.lock() {
             custom_map.insert(id.clone(), custom_dir.clone());
+        }
+        if let Ok(mut hdr_map) = self.inner.request_headers.lock() {
+            hdr_map.insert(id.clone(), options);
         }
 
         let all = self.list_snapshots();
@@ -801,12 +847,43 @@ fn header_str<'a>(resp: &'a reqwest::Response, name: &reqwest::header::HeaderNam
     resp.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
-async fn probe_url(client: &Client, url: &str) -> anyhow::Result<ProbeInfo> {
-    let head_result = client
-        .head(url)
-        .header(USER_AGENT, USER_AGENT_STR)
-        .send()
-        .await;
+fn apply_request_headers(
+    mut req: reqwest::RequestBuilder,
+    opts: &DownloadRequestOptions,
+) -> reqwest::RequestBuilder {
+    let ua = opts
+        .user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(USER_AGENT_STR);
+    req = req.header(USER_AGENT, ua);
+
+    if let Some(cookie) = opts
+        .cookies
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        req = req.header(COOKIE, cookie);
+    }
+    if let Some(referer) = opts
+        .referer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        req = req.header(REFERER, referer);
+    }
+    req
+}
+
+async fn probe_url(
+    client: &Client,
+    url: &str,
+    opts: &DownloadRequestOptions,
+) -> anyhow::Result<ProbeInfo> {
+    let head_result = apply_request_headers(client.head(url), opts).send().await;
 
     let mut fallback_needed = true;
     let mut head_info: Option<ProbeInfo> = None;
@@ -827,7 +904,17 @@ async fn probe_url(client: &Client, url: &str) -> anyhow::Result<ProbeInfo> {
                 });
             let cd = header_str(&resp, &CONTENT_DISPOSITION);
             let final_url = resp.url().to_string();
-            let file_name = extract_file_name(&final_url, cd);
+            let file_name = if cd.is_some() {
+                extract_file_name(&final_url, cd)
+            } else {
+                opts.suggested_file_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(sanitize_download_name)
+                    .filter(|s| !s.is_empty() && s != "descarga.bin")
+                    .unwrap_or_else(|| extract_file_name(&final_url, None))
+            };
 
             head_info = Some(ProbeInfo {
                 final_url,
@@ -852,9 +939,7 @@ async fn probe_url(client: &Client, url: &str) -> anyhow::Result<ProbeInfo> {
     }
 
     // Fall back to ranged GET (first byte only) when HEAD fails or returns 403/405.
-    let resp = client
-        .get(url)
-        .header(USER_AGENT, USER_AGENT_STR)
+    let resp = apply_request_headers(client.get(url), opts)
         .header(RANGE, "bytes=0-0")
         .send()
         .await
@@ -878,7 +963,17 @@ async fn probe_url(client: &Client, url: &str) -> anyhow::Result<ProbeInfo> {
         });
     let cd = header_str(&resp, &CONTENT_DISPOSITION);
     let final_url = resp.url().to_string();
-    let file_name = extract_file_name(&final_url, cd);
+    let file_name = if cd.is_some() {
+        extract_file_name(&final_url, cd)
+    } else {
+        opts.suggested_file_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sanitize_download_name)
+            .filter(|s| !s.is_empty() && s != "descarga.bin")
+            .unwrap_or_else(|| extract_file_name(&final_url, None))
+    };
 
     // Drop response immediately without reading the body.
     drop(resp);
@@ -979,7 +1074,14 @@ async fn run_download_task(
         task.segments_active = 0;
     });
 
-    let probe = match probe_url(&inner.client, &original_url).await {
+    let req_opts = inner
+        .request_headers
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned())
+        .unwrap_or_default();
+
+    let probe = match probe_url(&inner.client, &original_url, &req_opts).await {
         Ok(info) => info,
         Err(err) => {
             if control.load(Ordering::Acquire) != FLAG_RUNNING
@@ -1065,6 +1167,7 @@ async fn run_download_task(
             segments_total,
             &task_parts_dir,
             &dest_dir,
+            &req_opts,
             &on_update,
         )
         .await
@@ -1077,6 +1180,7 @@ async fn run_download_task(
             &probe,
             &task_parts_dir,
             &dest_dir,
+            &req_opts,
             &on_update,
         )
         .await
@@ -1298,6 +1402,7 @@ async fn download_multi_segment(
     segments_total: u32,
     task_parts_dir: &Path,
     dest_dir: &Path,
+    req_opts: &DownloadRequestOptions,
     on_update: &OnUpdateCallback,
 ) -> anyhow::Result<DownloadOutcome> {
     prepare_multi_part_meta(task_parts_dir, &probe.final_url, total_bytes, segments_total);
@@ -1348,6 +1453,7 @@ async fn download_multi_segment(
         let control_clone = control.clone();
         let downloaded_clone = downloaded.clone();
         let active_clone = active_segments.clone();
+        let seg_opts = req_opts.clone();
 
         handles.push(tokio::spawn(async move {
             download_segment(
@@ -1360,6 +1466,7 @@ async fn download_multi_segment(
                 control_clone,
                 downloaded_clone,
                 active_clone,
+                seg_opts,
             )
             .await
         }));
@@ -1503,6 +1610,7 @@ async fn download_segment(
     control: Arc<AtomicU8>,
     downloaded: Arc<AtomicU64>,
     active_segments: Arc<AtomicU32>,
+    req_opts: DownloadRequestOptions,
 ) -> anyhow::Result<SegmentOutcome> {
     let expected_len = end - start + 1;
     let mut existing = tokio::fs::metadata(&part_path)
@@ -1533,9 +1641,7 @@ async fn download_segment(
         let range_header = format!("bytes={}-{}", range_start, end);
 
         let attempt_res = async {
-            let resp = client
-                .get(&url)
-                .header(USER_AGENT, USER_AGENT_STR)
+            let resp = apply_request_headers(client.get(&url), &req_opts)
                 .header(RANGE, range_header)
                 .send()
                 .await
@@ -1629,6 +1735,7 @@ async fn download_single_stream(
     probe: &ProbeInfo,
     task_parts_dir: &Path,
     dest_dir: &Path,
+    req_opts: &DownloadRequestOptions,
     on_update: &OnUpdateCallback,
 ) -> anyhow::Result<DownloadOutcome> {
     let part_path = task_parts_dir.join("single.part");
@@ -1665,10 +1772,7 @@ async fn download_single_stream(
     );
 
     let stream_res = async {
-        let mut req = inner
-            .client
-            .get(&probe.final_url)
-            .header(USER_AGENT, USER_AGENT_STR);
+        let mut req = apply_request_headers(inner.client.get(&probe.final_url), req_opts);
         if probe.supports_ranges && existing > 0 {
             req = req.header(RANGE, format!("bytes={}-", existing));
         }

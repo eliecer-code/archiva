@@ -23,6 +23,7 @@ export interface AppConfig {
   max_concurrent_downloads: number;
   detect_duplicates: boolean;
   onboarding_completed: boolean;
+  browser_intercept_enabled: boolean;
   recent_custom_dirs: string[];
   rules: CategoryRule[];
 }
@@ -134,6 +135,14 @@ export interface OrganizedFileHit {
   size_bytes: number;
   modified_at: string;
   color_token: string;
+}
+
+export interface BrowserIntegrationStatus {
+  registered: boolean;
+  bridge_path: string;
+  extension_dir: string;
+  extension_id: string;
+  manifest_path: string;
 }
 
 export interface MoveResult {
