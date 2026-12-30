@@ -43,6 +43,8 @@ import { CategoryBadge } from "./CategoryBadge";
 import { RoutePill } from "./RoutePill";
 import { DownloadsView } from "./DownloadsView";
 import { QuickSearch } from "./QuickSearch";
+import { UpdateDialog } from "./UpdateDialog";
+import { OnboardingFlow } from "./OnboardingFlow";
 import { useUpdater } from "../hooks/useUpdater";
 
 interface Notice {
@@ -87,6 +89,11 @@ export function MainWindow() {
 
   // Quick search state (instant open/close)
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+
+  // Update dialog & first-run onboarding state
+  const [snoozedVersion, setSnoozedVersion] = useState<string | null>(null);
+  const [forceUpdateDialog, setForceUpdateDialog] = useState(false);
+  const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
 
   const loadSnapshot = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -398,6 +405,29 @@ export function MainWindow() {
     );
   };
 
+  const handleCompleteOnboarding = useCallback(async () => {
+    setManualOnboardingOpen(false);
+    try {
+      await invoke("complete_onboarding");
+      setSnapshot((prev) =>
+        prev ? { ...prev, config: { ...prev.config, onboarding_completed: true } } : prev
+      );
+    } catch {
+      // keep UI usable
+    }
+  }, []);
+
+  const showUpdateDialog =
+    Boolean(updater.availableVersion) &&
+    (forceUpdateDialog ||
+      ((updater.status === "available" ||
+        updater.status === "downloading" ||
+        updater.status === "installing") &&
+        snoozedVersion !== updater.availableVersion));
+
+  const showOnboarding =
+    Boolean(config) && (manualOnboardingOpen || !config!.onboarding_completed);
+
   const pageMeta: Record<MainTab, { title: string; subtitle: string }> = {
     activity: {
       title: "Actividad",
@@ -549,8 +579,11 @@ export function MainWindow() {
               <button
                 type="button"
                 className="rail-update-pill"
-                onClick={() => setActiveTab("settings")}
-                title={`Nueva versión v${updater.availableVersion} disponible`}
+                onClick={() => {
+                  setSnoozedVersion(null);
+                  setForceUpdateDialog(true);
+                }}
+                title={`Nueva versión v${updater.availableVersion} disponible — ver novedades`}
               >
                 <Download size={11} strokeWidth={2.1} aria-hidden="true" />
                 <span>v{updater.availableVersion}</span>
@@ -1253,6 +1286,22 @@ export function MainWindow() {
                       <span className="switch-thumb" />
                     </button>
                   </div>
+                  <div className="setting-row">
+                    <div className="setting-copy">
+                      <span className="setting-title">Recorrido inicial y vista previa</span>
+                      <span className="setting-desc">
+                        Vuelve a abrir el asistente para ver qué archivos sueltos hay en Descargas
+                        y cómo se organizarán.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setManualOnboardingOpen(true)}
+                    >
+                      Ver recorrido
+                    </button>
+                  </div>
                 </section>
 
                 <div className="safety-note">
@@ -1280,6 +1329,29 @@ export function MainWindow() {
         rules={config?.rules ?? []}
         onSelectRule={() => setActiveTab("rules")}
       />
+
+      <UpdateDialog
+        open={showUpdateDialog}
+        updater={updater}
+        onSnooze={() => {
+          setForceUpdateDialog(false);
+          if (updater.availableVersion) {
+            setSnoozedVersion(updater.availableVersion);
+          }
+        }}
+      />
+
+      {config && (
+        <OnboardingFlow
+          open={showOnboarding}
+          config={config}
+          onUpdateConfig={async (next) => {
+            await saveConfig(next);
+          }}
+          onComplete={handleCompleteOnboarding}
+          onTestPopup={handleTestPopup}
+        />
+      )}
     </div>
   );
 }

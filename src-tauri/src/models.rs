@@ -46,6 +46,8 @@ pub struct AppConfig {
     pub max_concurrent_downloads: u32,
     #[serde(default = "default_true")]
     pub detect_duplicates: bool,
+    #[serde(default)]
+    pub onboarding_completed: bool,
     pub recent_custom_dirs: Vec<String>,
     pub rules: Vec<CategoryRule>,
 }
@@ -145,6 +147,24 @@ pub struct OrganizeReport {
     pub moved_count: usize,
     pub created_folders: usize,
     pub entries: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderPreviewGroup {
+    pub folder_name: String,
+    pub dest_dir: String,
+    pub color_token: String,
+    pub will_create_folder: bool,
+    pub file_count: usize,
+    pub sample_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizePreview {
+    pub watch_dir: String,
+    pub total_files: usize,
+    pub folders_to_create: usize,
+    pub groups: Vec<FolderPreviewGroup>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

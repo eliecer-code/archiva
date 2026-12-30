@@ -2258,3 +2258,437 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================
+   Modals: UpdateDialog & OnboardingFlow
+   ============================================ */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 29, 46, 0.44);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 50;
+}
+
+.modal-card {
+  width: 100%;
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popup);
+  overflow: hidden;
+  transform-origin: center;
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity var(--t-med) var(--ease-out),
+    transform var(--t-med) var(--ease-out);
+}
+
+@starting-style {
+  .modal-card {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.update-dialog {
+  max-width: 500px;
+}
+
+.onboard-dialog {
+  max-width: 600px;
+}
+
+.update-dialog-accent {
+  width: 100%;
+  height: 3px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.update-dialog-accent-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: var(--primary);
+  transition:
+    transform var(--t-fast) var(--ease-out),
+    background-color var(--t-fast) var(--ease-out);
+}
+
+.update-dialog-accent-fill[data-status="available"] {
+  background: var(--amber);
+}
+
+.update-dialog-accent-fill[data-status="installing"] {
+  background: var(--emerald);
+}
+
+.onboard-step-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 0;
+  background: var(--surface-subtle);
+}
+
+.onboard-step-seg {
+  height: 3px;
+  background: var(--border);
+  transition: background-color var(--t-med) var(--ease-out);
+}
+
+.onboard-step-seg[data-done="true"] {
+  background: var(--primary);
+}
+
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-header-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.update-dialog-icon,
+.onboard-brand-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--primary-soft);
+  border: 1px solid #c9dcef;
+  color: var(--primary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.modal-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 650;
+  letter-spacing: -0.018em;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.modal-subtitle {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+
+.modal-route-wrap {
+  display: flex;
+  align-items: center;
+}
+
+.modal-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: #fafbfd;
+}
+
+.modal-footer-split {
+  justify-content: space-between;
+}
+
+/* Update Dialog Content */
+.update-notes-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--ground);
+  border: 1px solid var(--border);
+}
+
+.update-notes-heading {
+  font-size: 0.785rem;
+  font-weight: 650;
+  color: var(--ink-secondary);
+}
+
+.update-notes-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.update-notes-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.update-note-bullet-icon {
+  color: var(--emerald);
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.update-notes-paragraphs p,
+.update-notes-empty {
+  margin: 0;
+  font-size: 0.83rem;
+  line-height: 1.48;
+  color: var(--ink-secondary);
+}
+
+.update-live-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-live-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.update-live-pct {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--primary);
+}
+
+.update-live-hint {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.update-error-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  border: 1px solid #f3c4c0;
+  color: var(--danger);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+/* Onboarding Flow */
+.onboard-highlights {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onboard-highlight-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.onboard-highlight-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  color: var(--primary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.onboard-highlight-icon[data-tone="safe"] {
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.onboard-highlight-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.82rem;
+  line-height: 1.42;
+  color: var(--ink-muted);
+}
+
+.onboard-highlight-copy strong {
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.86rem;
+}
+
+.onboard-config-box {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--ground);
+  overflow: hidden;
+}
+
+.onboard-config-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 14px;
+}
+
+.onboard-config-row + .onboard-config-row {
+  border-top: 1px solid var(--border);
+}
+
+.onboard-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--ground);
+  overflow: hidden;
+}
+
+.onboard-summary-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 10px 14px;
+}
+
+.onboard-summary-cell + .onboard-summary-cell {
+  border-left: 1px solid var(--border);
+}
+
+.onboard-summary-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.25rem;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.onboard-summary-lbl {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.onboard-preview-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  max-height: 250px;
+  overflow-y: auto;
+  background: var(--surface);
+}
+
+.onboard-preview-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.onboard-preview-row:last-child {
+  border-bottom: 0;
+}
+
+.onboard-preview-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.onboard-preview-samples {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.onboard-preview-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.onboard-status-box,
+.onboard-clean-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 26px 18px;
+  border-radius: var(--radius-md);
+  background: var(--ground);
+  border: 1px solid var(--border);
+  font-size: 0.85rem;
+  color: var(--ink-secondary);
+}
+
+.onboard-clean-box strong {
+  color: var(--ink);
+  font-size: 0.96rem;
+}
+
+.onboard-clean-box p,
+.onboard-done-summary p {
+  margin: 0;
+  max-width: 48ch;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  font-size: 0.86rem;
+}

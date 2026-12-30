@@ -11,6 +11,8 @@ Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.
 - **Aviso flotante mejorado:** miniatura de imagen (96×96), chip de sitio de origen, renombrado rápido inline (pausa el contador mientras escribes), alerta de duplicados reales por hash `BLAKE3` (`Abrir existente` / `Guardar copia`), chips de carpetas recientes y botón **Extraer ZIP** seguro (con protección zip-slip y sin borrar el `.zip`).
 - **Modo silencioso / No molestar:** archiva automáticamente sin mostrar aviso flotante, accesible desde la barra lateral y la bandeja del sistema.
 - **Búsqueda rápida instantánea (`Ctrl+K` / atajo global `Ctrl+Shift+A`):** paleta sin animaciones para buscar y abrir archivos archivados, descargas o reglas en segundos.
+- **Aviso automático de actualizaciones con novedades (`UpdateDialog`):** cuando hay una nueva versión publicada, se abre un diálogo con las notas reales extraídas de `CHANGELOG.md`, barra de progreso y botón **Actualizar y reiniciar**.
+- **Recorrido inicial con vista previa real (`OnboardingFlow`):** al instalar Archiva por primera vez, muestra exactamente cuántos archivos sueltos hay en `Descargas`, qué carpetas se crearán y permite organizarlos en 1 clic u omitirlo (también repetible desde **Preferencias → Ver recorrido**).
 
 ## [0.1.0] - 2026-12-30
 

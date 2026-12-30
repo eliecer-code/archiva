@@ -12,10 +12,13 @@ use config::{
 };
 use downloader::{CompletedDownload, DownloadManager, OnCompleteCallback, OnUpdateCallback};
 use models::{
-    AppConfig, AppSnapshot, DownloadTaskSnapshot, HistoryEntry, MoveResult, OrganizeReport,
-    PendingDownload,
+    AppConfig, AppSnapshot, DownloadTaskSnapshot, HistoryEntry, MoveResult, OrganizePreview,
+    OrganizeReport, PendingDownload,
 };
-use organizer::{build_history_entry, move_file_safely_named, organize_all_in_watch_dir, undo_move};
+use organizer::{
+    build_history_entry, move_file_safely_named, organize_all_in_watch_dir,
+    preview_organize_watch_dir, undo_move,
+};
 use smart::extract_zip_safely;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -514,6 +517,30 @@ fn remove_download_record(
 }
 
 #[tauri::command]
+fn preview_initial_organization(state: State<AppState>) -> Result<OrganizePreview, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+    preview_organize_watch_dir(&cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn complete_onboarding(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?;
+        cfg.onboarding_completed = true;
+        save_config(&cfg).map_err(|e| e.to_string())?;
+    }
+    emit_state_updated(&app);
+    Ok(())
+}
+
+#[tauri::command]
 fn organize_all_now(
     app: AppHandle,
     state: State<AppState>,
@@ -849,6 +876,8 @@ pub fn run() {
             update_config,
             toggle_watcher,
             toggle_silent_mode,
+            preview_initial_organization,
+            complete_onboarding,
             organize_all_now,
             trigger_test_popup,
             start_download,

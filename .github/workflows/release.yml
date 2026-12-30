@@ -38,6 +38,25 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Extract release notes from CHANGELOG.md
+        id: changelog
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $content = Get-Content -LiteralPath "CHANGELOG.md" -Raw -ErrorAction SilentlyContinue
+          $notes = "Instalador oficial de Archiva para Windows. Las instalaciones existentes recibirán esta actualización automáticamente desde la aplicación."
+          if ($content) {
+            $pattern = "(?ms)^## \[$([regex]::Escape($ver))\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+            $match = [regex]::Match($content, $pattern)
+            if ($match.Success -and $match.Groups[1].Value.Trim()) {
+              $notes = $match.Groups[1].Value.Trim()
+            }
+          }
+          "notes<<ARCHIVA_EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $notes | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "ARCHIVA_EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Build and publish signed Windows release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -47,6 +66,6 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Archiva v__VERSION__"
-          releaseBody: "Instalador oficial de Archiva para Windows. Las instalaciones existentes recibirán esta actualización automáticamente desde la aplicación."
+          releaseBody: ${{ steps.changelog.outputs.notes }}
           releaseDraft: false
           prerelease: false

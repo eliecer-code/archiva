@@ -1,7 +1,9 @@
-use crate::classifier::{classify_file, is_ignored_file};
-use crate::models::{AppConfig, HistoryEntry};
+use crate::classifier::{classify_file_with_origin, is_ignored_file};
+use crate::models::{AppConfig, FolderPreviewGroup, HistoryEntry, OrganizePreview};
+use crate::smart::read_origin_domain;
 use anyhow::{bail, Context};
 use chrono::Local;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -230,7 +232,10 @@ pub fn organize_all_in_watch_dir(config: &AppConfig) -> anyhow::Result<Vec<Histo
         if is_ignored_file(&path) {
             continue;
         }
-        let Some(classification) = classify_file(&path, config) else {
+        let origin = read_origin_domain(&path);
+        let Some(classification) =
+            classify_file_with_origin(&path, origin.as_deref(), config)
+        else {
             continue;
         };
         let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -250,6 +255,70 @@ pub fn organize_all_in_watch_dir(config: &AppConfig) -> anyhow::Result<Vec<Histo
     }
 
     Ok(entries)
+}
+
+/// Strictly read-only dry-run preview of what `organize_all_in_watch_dir` would do.
+pub fn preview_organize_watch_dir(config: &AppConfig) -> anyhow::Result<OrganizePreview> {
+    let watch_dir = Path::new(&config.watch_dir);
+    if !watch_dir.exists() {
+        bail!("La carpeta vigilada no existe: {:?}", watch_dir);
+    }
+
+    let read_dir = fs::read_dir(watch_dir)
+        .with_context(|| format!("No se pudo leer {:?}", watch_dir))?;
+
+    let mut grouped: HashMap<String, FolderPreviewGroup> = HashMap::new();
+    let mut total_files = 0usize;
+
+    for item in read_dir.flatten() {
+        let path = item.path();
+        if is_ignored_file(&path) {
+            continue;
+        }
+        let origin = read_origin_domain(&path);
+        let Some(classification) =
+            classify_file_with_origin(&path, origin.as_deref(), config)
+        else {
+            continue;
+        };
+
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "archivo".to_string());
+
+        let key = classification.dest_dir.to_string_lossy().to_string();
+        let entry = grouped.entry(key.clone()).or_insert_with(|| FolderPreviewGroup {
+            folder_name: classification.folder_name.clone(),
+            dest_dir: key,
+            color_token: classification.color_token.clone(),
+            will_create_folder: classification.will_create_folder,
+            file_count: 0,
+            sample_files: Vec::new(),
+        });
+
+        entry.file_count += 1;
+        if entry.sample_files.len() < 4 {
+            entry.sample_files.push(file_name);
+        }
+        total_files += 1;
+    }
+
+    let mut groups: Vec<FolderPreviewGroup> = grouped.into_values().collect();
+    groups.sort_by(|a, b| {
+        b.file_count
+            .cmp(&a.file_count)
+            .then_with(|| a.folder_name.to_lowercase().cmp(&b.folder_name.to_lowercase()))
+    });
+
+    let folders_to_create = groups.iter().filter(|g| g.will_create_folder).count();
+
+    Ok(OrganizePreview {
+        watch_dir: config.watch_dir.clone(),
+        total_files,
+        folders_to_create,
+        groups,
+    })
 }
 
 #[cfg(test)]
@@ -323,6 +392,35 @@ mod tests {
         assert!(dir.path().join("Archivos XYZ").join("c.xyz").exists());
         assert!(dir.path().join("parcial.crdownload").exists());
         assert!(dir.path().join("Subcarpeta").exists());
+    }
+
+    #[test]
+    fn preview_organize_groups_without_moving_files() {
+        let dir = tempdir().unwrap();
+        let mut cfg = default_config();
+        cfg.watch_dir = dir.path().to_string_lossy().to_string();
+
+        fs::write(dir.path().join("uno.pdf"), b"pdf1").unwrap();
+        fs::write(dir.path().join("dos.pdf"), b"pdf2").unwrap();
+        fs::write(dir.path().join("foto.png"), b"png").unwrap();
+        fs::write(dir.path().join("baja.crdownload"), b"tmp").unwrap();
+        fs::create_dir(dir.path().join("Imágenes")).unwrap();
+
+        let preview = preview_organize_watch_dir(&cfg).unwrap();
+        assert_eq!(preview.total_files, 3);
+        assert_eq!(preview.groups.len(), 2);
+        assert_eq!(preview.folders_to_create, 1); // Documentos PDF is new; Imágenes already exists
+        assert_eq!(preview.groups[0].folder_name, "Documentos PDF");
+        assert_eq!(preview.groups[0].file_count, 2);
+        assert!(preview.groups[0].will_create_folder);
+        assert_eq!(preview.groups[1].folder_name, "Imágenes");
+        assert!(!preview.groups[1].will_create_folder);
+
+        // Strictly read-only: files remain untouched in root
+        assert!(dir.path().join("uno.pdf").exists());
+        assert!(dir.path().join("dos.pdf").exists());
+        assert!(dir.path().join("foto.png").exists());
+        assert!(!dir.path().join("Documentos PDF").exists());
     }
 
     #[test]

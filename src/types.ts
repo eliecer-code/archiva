@@ -22,6 +22,7 @@ export interface AppConfig {
   download_segments: number;
   max_concurrent_downloads: number;
   detect_duplicates: boolean;
+  onboarding_completed: boolean;
   recent_custom_dirs: string[];
   rules: CategoryRule[];
 }
@@ -107,6 +108,22 @@ export interface OrganizeReport {
   moved_count: number;
   created_folders: number;
   entries: HistoryEntry[];
+}
+
+export interface FolderPreviewGroup {
+  folder_name: string;
+  dest_dir: string;
+  color_token: string;
+  will_create_folder: boolean;
+  file_count: number;
+  sample_files: string[];
+}
+
+export interface OrganizePreview {
+  watch_dir: string;
+  total_files: number;
+  folders_to_create: number;
+  groups: FolderPreviewGroup[];
 }
 
 export interface MoveResult {

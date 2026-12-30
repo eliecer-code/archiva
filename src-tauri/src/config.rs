@@ -174,6 +174,7 @@ pub fn default_config() -> AppConfig {
         download_segments: 8,
         max_concurrent_downloads: 3,
         detect_duplicates: true,
+        onboarding_completed: false,
         recent_custom_dirs: Vec::new(),
         rules: default_rules(),
     }
@@ -300,6 +301,7 @@ mod tests {
         assert_eq!(parsed.download_segments, 8);
         assert_eq!(parsed.max_concurrent_downloads, 3);
         assert!(parsed.detect_duplicates);
+        assert!(!parsed.onboarding_completed);
         assert!(!parsed.rules[0].subfolder_by_month);
         assert!(parsed.rules[0].domains.is_empty());
         assert!(parsed.rules[0].keywords.is_empty());
