@@ -6,6 +6,7 @@ use crate::models::{
 use chrono::{DateTime, Local};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -46,15 +47,37 @@ const FAST_TEMP_EXTENSIONS: &[&str] = &[
     "partial",
 ];
 
+const DRIVE_ROOT_OS_SKIP_DIRS: &[&str] = &[
+    "windows",
+    "windows.old",
+    "programdata",
+    "perflogs",
+    "recovery",
+    "msocache",
+    "config.msi",
+    "documents and settings",
+    "$recycle.bin",
+    "system volume information",
+    "$windows.~bt",
+    "$windows.~ws",
+];
+
 const WATCH_DIR_MAX_DEPTH: usize = 4;
 const CUSTOM_DIR_MAX_DEPTH: usize = 1;
-const CACHE_TTL_SECS: u64 = 600;
+const CACHE_SOFT_TTL_SECS: u64 = 1800;
 const MAX_ENTRIES_PER_ROOT: usize = 1_500_000;
 const FAST_SEARCH_MAX_DEPTH: usize = 32;
 const MAX_CACHED_ROOTS: usize = 6;
 const MAX_TOTAL_CACHED_ENTRIES: usize = 2_500_000;
 const PARALLEL_QUERY_THRESHOLD: usize = 25_000;
 const PROGRESS_EMIT_INTERVAL_MS: u64 = 180;
+
+const SNAPSHOT_FILE_NAME: &str = "search_index_v1.bin";
+const SNAPSHOT_MAGIC: &[u8; 8] = b"ARCHIDX1";
+const SNAPSHOT_VERSION: u32 = 1;
+const MAX_SNAPSHOT_STR_LEN: usize = 64 * 1024;
+const MAX_SNAPSHOT_ROOTS: usize = 64;
+const MAX_SNAPSHOT_ITEMS_PER_ROOT: usize = MAX_ENTRIES_PER_ROOT * 2;
 
 pub fn normalize_for_search(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -653,6 +676,32 @@ impl FileKindGroup {
             _ => true,
         }
     }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Documents => 0,
+            Self::Images => 1,
+            Self::Videos => 2,
+            Self::Audio => 3,
+            Self::Archives => 4,
+            Self::Installers => 5,
+            Self::Folders => 6,
+            Self::Other => 7,
+        }
+    }
+
+    fn from_u8(val: u8) -> Self {
+        match val {
+            0 => Self::Documents,
+            1 => Self::Images,
+            2 => Self::Videos,
+            3 => Self::Audio,
+            4 => Self::Archives,
+            5 => Self::Installers,
+            6 => Self::Folders,
+            _ => Self::Other,
+        }
+    }
 }
 
 struct IndexedDir {
@@ -694,15 +743,22 @@ struct WorkState {
     active_workers: usize,
 }
 
-struct FlightGuard<'a> {
-    map: &'a Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>,
+struct CacheInner {
+    roots: Mutex<HashMap<String, CachedRootIndex>>,
+    in_flight: Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>,
+    disk_path: Option<PathBuf>,
+    save_lock: Mutex<()>,
+}
+
+struct FlightGuard {
+    inner: Arc<CacheInner>,
     key: String,
     gate: Arc<(Mutex<bool>, Condvar)>,
 }
 
-impl Drop for FlightGuard<'_> {
+impl Drop for FlightGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.map.lock() {
+        if let Ok(mut guard) = self.inner.in_flight.lock() {
             guard.remove(&self.key);
         }
         let (lock, cv) = &*self.gate;
@@ -713,15 +769,332 @@ impl Drop for FlightGuard<'_> {
     }
 }
 
+enum FlightAction {
+    Wait(Arc<(Mutex<bool>, Condvar)>),
+    Run(FlightGuard),
+}
+
+fn acquire_flight(inner: &Arc<CacheInner>, flight_key: &str) -> Option<FlightAction> {
+    let mut flights = inner.in_flight.lock().ok()?;
+    if let Some(existing) = flights.get(flight_key) {
+        Some(FlightAction::Wait(Arc::clone(existing)))
+    } else {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        flights.insert(flight_key.to_string(), Arc::clone(&gate));
+        Some(FlightAction::Run(FlightGuard {
+            inner: Arc::clone(inner),
+            key: flight_key.to_string(),
+            gate,
+        }))
+    }
+}
+
+fn is_in_flight(inner: &CacheInner, flight_key: &str) -> bool {
+    inner
+        .in_flight
+        .lock()
+        .map(|flights| flights.contains_key(flight_key))
+        .unwrap_or(false)
+}
+
 pub struct SearchIndexCache {
-    roots: Mutex<HashMap<String, CachedRootIndex>>,
-    in_flight: Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>,
+    inner: Arc<CacheInner>,
 }
 
 impl Default for SearchIndexCache {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn write_u8<W: Write>(w: &mut W, val: u8) -> io::Result<()> {
+    w.write_all(&[val])
+}
+
+fn write_u32<W: Write>(w: &mut W, val: u32) -> io::Result<()> {
+    w.write_all(&val.to_le_bytes())
+}
+
+fn write_u64<W: Write>(w: &mut W, val: u64) -> io::Result<()> {
+    w.write_all(&val.to_le_bytes())
+}
+
+fn write_i64<W: Write>(w: &mut W, val: i64) -> io::Result<()> {
+    w.write_all(&val.to_le_bytes())
+}
+
+fn write_str<W: Write>(w: &mut W, s: &str) -> io::Result<()> {
+    let bytes = s.as_bytes();
+    if bytes.len() > MAX_SNAPSHOT_STR_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Snapshot string exceeds maximum allowed length",
+        ));
+    }
+    write_u32(w, bytes.len() as u32)?;
+    w.write_all(bytes)
+}
+
+fn read_u8<R: Read>(r: &mut R) -> io::Result<u8> {
+    let mut buf = [0u8; 1];
+    r.read_exact(&mut buf)?;
+    Ok(buf[0])
+}
+
+fn read_u32<R: Read>(r: &mut R) -> io::Result<u32> {
+    let mut buf = [0u8; 4];
+    r.read_exact(&mut buf)?;
+    Ok(u32::from_le_bytes(buf))
+}
+
+fn read_u64<R: Read>(r: &mut R) -> io::Result<u64> {
+    let mut buf = [0u8; 8];
+    r.read_exact(&mut buf)?;
+    Ok(u64::from_le_bytes(buf))
+}
+
+fn read_i64<R: Read>(r: &mut R) -> io::Result<i64> {
+    let mut buf = [0u8; 8];
+    r.read_exact(&mut buf)?;
+    Ok(i64::from_le_bytes(buf))
+}
+
+fn read_str<R: Read>(r: &mut R) -> io::Result<String> {
+    let len = read_u32(r)? as usize;
+    if len > MAX_SNAPSHOT_STR_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Snapshot string exceeds sanity cap",
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf)?;
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn temp_snapshot_path(disk_path: &Path) -> PathBuf {
+    let mut os = disk_path.as_os_str().to_os_string();
+    os.push(".tmp");
+    PathBuf::from(os)
+}
+
+fn save_snapshot_to_disk(inner: &CacheInner) -> io::Result<()> {
+    let Some(disk_path) = inner.disk_path.as_deref() else {
+        return Ok(());
+    };
+
+    let _save_guard = inner
+        .save_lock
+        .lock()
+        .map_err(|_| io::Error::other("snapshot save lock poisoned"))?;
+
+    if let Some(parent) = disk_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let tmp_path = temp_snapshot_path(disk_path);
+    let write_res: io::Result<()> = (|| {
+        let file = fs::File::create(&tmp_path)?;
+        let mut w = BufWriter::with_capacity(64 * 1024, file);
+        let now_unix = system_time_to_epoch(SystemTime::now()).max(0) as u64;
+
+        let roots_guard = inner
+            .roots
+            .lock()
+            .map_err(|_| io::Error::other("search roots lock poisoned"))?;
+
+        w.write_all(SNAPSHOT_MAGIC)?;
+        write_u32(&mut w, SNAPSHOT_VERSION)?;
+        write_u32(&mut w, roots_guard.len() as u32)?;
+
+        for (root_key, cached) in roots_guard.iter() {
+            let saved_unix_secs = now_unix.saturating_sub(cached.indexed_at.elapsed().as_secs());
+            write_str(&mut w, root_key)?;
+            write_str(&mut w, &cached.root_path)?;
+            write_str(&mut w, &cached.root_label)?;
+            write_u8(&mut w, u8::from(cached.include_hidden))?;
+            write_u8(&mut w, u8::from(cached.truncated))?;
+            write_u64(&mut w, cached.folders_indexed as u64)?;
+            write_u64(&mut w, saved_unix_secs)?;
+
+            write_u32(&mut w, cached.dirs.len() as u32)?;
+            for dir in &cached.dirs {
+                write_str(&mut w, &dir.full_dir_path)?;
+                write_str(&mut w, &dir.relative_folder)?;
+                write_str(&mut w, &dir.norm_folder)?;
+            }
+
+            write_u32(&mut w, cached.entries.len() as u32)?;
+            for entry in &cached.entries {
+                write_str(&mut w, &entry.file_name)?;
+                write_str(&mut w, &entry.norm_name)?;
+                write_str(&mut w, &entry.extension)?;
+                write_u32(&mut w, entry.dir_id)?;
+                write_u64(&mut w, entry.size_bytes)?;
+                write_i64(&mut w, entry.modified_epoch)?;
+                write_u8(&mut w, u8::from(entry.is_dir))?;
+                write_u8(&mut w, entry.kind_group.to_u8())?;
+            }
+        }
+
+        drop(roots_guard);
+        w.flush()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(rename_err) = fs::rename(&tmp_path, disk_path) {
+        #[cfg(windows)]
+        if disk_path.exists() {
+            let _ = fs::remove_file(disk_path);
+            fs::rename(&tmp_path, disk_path)?;
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp_path);
+        return Err(rename_err);
+    }
+
+    Ok(())
+}
+
+fn save_snapshot_background(inner: Arc<CacheInner>) {
+    if inner.disk_path.is_none() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = save_snapshot_to_disk(&inner);
+    });
+}
+
+fn load_snapshot_from_disk(inner: &CacheInner) -> io::Result<usize> {
+    let Some(disk_path) = inner.disk_path.as_deref() else {
+        return Ok(0);
+    };
+    if !disk_path.exists() {
+        return Ok(0);
+    }
+
+    let file = fs::File::open(disk_path)?;
+    let mut r = BufReader::with_capacity(64 * 1024, file);
+
+    let mut magic = [0u8; 8];
+    r.read_exact(&mut magic)?;
+    if &magic != SNAPSHOT_MAGIC {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid search index snapshot magic",
+        ));
+    }
+    let version = read_u32(&mut r)?;
+    if version != SNAPSHOT_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unsupported search index snapshot version",
+        ));
+    }
+
+    let root_count = read_u32(&mut r)? as usize;
+    if root_count > MAX_SNAPSHOT_ROOTS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Snapshot root count exceeds sanity cap",
+        ));
+    }
+
+    let now_unix = system_time_to_epoch(SystemTime::now()).max(0) as u64;
+    let now_instant = Instant::now();
+    let mut loaded_roots: Vec<(String, CachedRootIndex)> = Vec::with_capacity(root_count);
+
+    for _ in 0..root_count {
+        let root_key = read_str(&mut r)?;
+        let root_path = read_str(&mut r)?;
+        let root_label = read_str(&mut r)?;
+        let include_hidden = read_u8(&mut r)? != 0;
+        let truncated = read_u8(&mut r)? != 0;
+        let folders_indexed = read_u64(&mut r)? as usize;
+        let saved_unix_secs = read_u64(&mut r)?;
+
+        let dirs_len = read_u32(&mut r)? as usize;
+        if dirs_len > MAX_SNAPSHOT_ITEMS_PER_ROOT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Snapshot dir count exceeds sanity cap",
+            ));
+        }
+        let mut dirs = Vec::with_capacity(dirs_len);
+        for _ in 0..dirs_len {
+            dirs.push(IndexedDir {
+                full_dir_path: read_str(&mut r)?.into_boxed_str(),
+                relative_folder: read_str(&mut r)?.into_boxed_str(),
+                norm_folder: read_str(&mut r)?.into_boxed_str(),
+            });
+        }
+
+        let entries_len = read_u32(&mut r)? as usize;
+        if entries_len > MAX_SNAPSHOT_ITEMS_PER_ROOT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Snapshot entry count exceeds sanity cap",
+            ));
+        }
+        let mut entries = Vec::with_capacity(entries_len);
+        for _ in 0..entries_len {
+            let file_name = read_str(&mut r)?.into_boxed_str();
+            let norm_name = read_str(&mut r)?.into_boxed_str();
+            let extension = read_str(&mut r)?.into_boxed_str();
+            let dir_id = read_u32(&mut r)?;
+            let size_bytes = read_u64(&mut r)?;
+            let modified_epoch = read_i64(&mut r)?;
+            let is_dir = read_u8(&mut r)? != 0;
+            let kind_group = FileKindGroup::from_u8(read_u8(&mut r)?);
+            entries.push(IndexedEntry {
+                file_name,
+                norm_name,
+                extension,
+                dir_id,
+                size_bytes,
+                modified_epoch,
+                is_dir,
+                kind_group,
+            });
+        }
+
+        let age = Duration::from_secs(now_unix.saturating_sub(saved_unix_secs));
+        let indexed_at = now_instant.checked_sub(age).unwrap_or(now_instant);
+
+        loaded_roots.push((
+            root_key,
+            CachedRootIndex {
+                root_path,
+                root_label,
+                dirs,
+                entries,
+                folders_indexed,
+                indexed_at,
+                last_used: now_instant,
+                include_hidden,
+                truncated,
+            },
+        ));
+    }
+
+    let mut inserted = 0usize;
+    if let Ok(mut guard) = inner.roots.lock() {
+        for (key, cached) in loaded_roots {
+            if !guard.contains_key(&key) {
+                guard.insert(key, cached);
+                inserted += 1;
+            }
+        }
+        let empty = HashSet::new();
+        evict_lru_roots(&mut guard, &empty);
+    }
+
+    Ok(inserted)
 }
 
 fn system_time_to_epoch(time: SystemTime) -> i64 {
@@ -815,17 +1188,16 @@ fn is_hidden_or_system_file(name_lower: &str, meta: Option<&fs::Metadata>) -> bo
 fn index_root_parallel(
     root: &Path,
     include_hidden: bool,
+    workers_per_root: usize,
     on_progress: Option<&(dyn Fn(SearchIndexProgress) + Sync)>,
 ) -> (Vec<IndexedDir>, Vec<IndexedEntry>, usize, bool) {
     let started = Instant::now();
     let root_path_str = root.to_string_lossy().to_string();
     let root_label = root_display_label(root);
     let norm_root_label = normalize_for_search(&root_label);
+    let is_drive_root = parse_windows_drive_letter(&root_path_str).is_some();
 
-    let worker_count = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(2, 8);
+    let worker_count = workers_per_root.clamp(2, 8);
 
     let mut initial_queue = VecDeque::new();
     initial_queue.push_back((root.to_path_buf(), String::new(), 0usize));
@@ -962,6 +1334,13 @@ fn index_root_parallel(
                             let name_lower = file_name.to_lowercase();
 
                             if file_type.is_dir() {
+                                if depth == 0
+                                    && is_drive_root
+                                    && !include_hidden
+                                    && DRIVE_ROOT_OS_SKIP_DIRS.contains(&name_lower.as_str())
+                                {
+                                    continue;
+                                }
                                 if should_skip_fast_dir(
                                     &name_lower,
                                     meta.as_ref(),
@@ -1275,30 +1654,463 @@ fn evict_lru_roots(map: &mut HashMap<String, CachedRootIndex>, protected: &HashS
     }
 }
 
+fn compute_relative_folder_for_root(parent: &Path, root_path: &str, root_label: &str) -> String {
+    if let Ok(rel) = parent.strip_prefix(Path::new(root_path)) {
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        return if parts.is_empty() {
+            root_label.to_string()
+        } else {
+            parts.join(" / ")
+        };
+    }
+
+    let parent_str = parent.to_string_lossy();
+    let root_trimmed = root_path.trim_end_matches(['\\', '/']);
+    let parent_lower = parent_str.to_lowercase();
+    let root_lower = root_trimmed.to_lowercase();
+    if parent_lower == root_lower {
+        return root_label.to_string();
+    }
+    if let Some(rest) = parent_lower.strip_prefix(&root_lower) {
+        if rest.starts_with('\\') || rest.starts_with('/') {
+            let offset = parent_str.len().saturating_sub(rest.len());
+            let suffix = parent_str
+                .get(offset..)
+                .unwrap_or("")
+                .trim_start_matches(['\\', '/']);
+            if suffix.is_empty() {
+                return root_label.to_string();
+            }
+            let parts: Vec<&str> = suffix
+                .split(['\\', '/'])
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !parts.is_empty() {
+                return parts.join(" / ");
+            }
+        }
+    }
+
+    root_label.to_string()
+}
+
+fn spawn_background_refresh(
+    inner: Arc<CacheInner>,
+    root_key: String,
+    root_path: PathBuf,
+    include_hidden: bool,
+) {
+    let flight_key = format!("{}|{}", root_key, include_hidden);
+    let Some(FlightAction::Run(guard)) = acquire_flight(&inner, &flight_key) else {
+        return;
+    };
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 6);
+
+    std::thread::spawn(move || {
+        let (dirs, entries, folders_indexed, truncated) =
+            index_root_parallel(&root_path, include_hidden, workers, None);
+        let now = Instant::now();
+        let cached = CachedRootIndex {
+            root_path: root_path.to_string_lossy().to_string(),
+            root_label: root_display_label(&root_path),
+            dirs,
+            entries,
+            folders_indexed,
+            indexed_at: now,
+            last_used: now,
+            include_hidden,
+            truncated,
+        };
+        if let Ok(mut roots_guard) = inner.roots.lock() {
+            roots_guard.insert(root_key, cached);
+            let empty = HashSet::new();
+            evict_lru_roots(&mut roots_guard, &empty);
+        }
+        drop(guard);
+        let _ = save_snapshot_to_disk(&inner);
+    });
+}
+
+fn index_cold_root(
+    inner: &Arc<CacheInner>,
+    root_key: &str,
+    root_path: &Path,
+    include_hidden: bool,
+    force_reindex: bool,
+    workers_per_root: usize,
+    on_progress: Option<&(dyn Fn(SearchIndexProgress) + Sync)>,
+) -> bool {
+    let flight_key = format!("{}|{}", root_key, include_hidden);
+    let mut inserted = false;
+
+    for _attempt in 0..2 {
+        if !force_reindex {
+            if let Ok(mut guard) = inner.roots.lock() {
+                if let Some(cached) = guard.get_mut(root_key) {
+                    if cached.include_hidden == include_hidden {
+                        cached.last_used = Instant::now();
+                        break;
+                    }
+                }
+            }
+        }
+
+        let Some(action) = acquire_flight(inner, &flight_key) else {
+            break;
+        };
+
+        match action {
+            FlightAction::Wait(gate) => {
+                let (lock, cv) = &*gate;
+                if let Ok(mut done) = lock.lock() {
+                    while !*done {
+                        done = match cv.wait(done) {
+                            Ok(g) => g,
+                            Err(_) => break,
+                        };
+                    }
+                }
+                continue;
+            }
+            FlightAction::Run(_guard) => {
+                let (dirs, entries, folders_indexed, truncated) =
+                    index_root_parallel(root_path, include_hidden, workers_per_root, on_progress);
+                let now = Instant::now();
+                let cached = CachedRootIndex {
+                    root_path: root_path.to_string_lossy().to_string(),
+                    root_label: root_display_label(root_path),
+                    dirs,
+                    entries,
+                    folders_indexed,
+                    indexed_at: now,
+                    last_used: now,
+                    include_hidden,
+                    truncated,
+                };
+                if let Ok(mut roots_guard) = inner.roots.lock() {
+                    roots_guard.insert(root_key.to_string(), cached);
+                    inserted = true;
+                }
+                break;
+            }
+        }
+    }
+
+    inserted
+}
+
 impl SearchIndexCache {
     pub fn new() -> Self {
+        Self::with_disk_path(crate::config::app_config_dir().join(SNAPSHOT_FILE_NAME))
+    }
+
+    pub fn new_ephemeral() -> Self {
         Self {
-            roots: Mutex::new(HashMap::new()),
-            in_flight: Mutex::new(HashMap::new()),
+            inner: Arc::new(CacheInner {
+                roots: Mutex::new(HashMap::new()),
+                in_flight: Mutex::new(HashMap::new()),
+                disk_path: None,
+                save_lock: Mutex::new(()),
+            }),
         }
+    }
+
+    pub fn with_disk_path(path: PathBuf) -> Self {
+        Self {
+            inner: Arc::new(CacheInner {
+                roots: Mutex::new(HashMap::new()),
+                in_flight: Mutex::new(HashMap::new()),
+                disk_path: Some(path),
+                save_lock: Mutex::new(()),
+            }),
+        }
+    }
+
+    pub fn save_snapshot_sync(&self) -> io::Result<()> {
+        save_snapshot_to_disk(&self.inner)
+    }
+
+    pub fn load_from_disk_sync(&self) -> io::Result<usize> {
+        load_snapshot_from_disk(&self.inner)
+    }
+
+    pub fn load_from_disk_background(&self) {
+        if self.inner.disk_path.is_none() {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        std::thread::spawn(move || {
+            let _ = load_snapshot_from_disk(&inner);
+        });
+    }
+
+    pub fn warmup_drives_background(&self, delay: Duration) {
+        let inner = Arc::clone(&self.inner);
+        std::thread::spawn(move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+
+            let fixed_drives: Vec<(String, PathBuf)> = list_system_drives()
+                .into_iter()
+                .filter(|d| d.drive_type == "fixed")
+                .filter_map(|d| {
+                    let path = normalize_root_path(&d.path)?;
+                    if !path.exists() || !path.is_dir() {
+                        return None;
+                    }
+                    let key = norm_dedup_key(&path);
+                    Some((key, path))
+                })
+                .collect();
+
+            if fixed_drives.is_empty() {
+                return;
+            }
+
+            let missing: Vec<(String, PathBuf)> = {
+                let Ok(guard) = inner.roots.lock() else {
+                    return;
+                };
+                fixed_drives
+                    .into_iter()
+                    .filter(|(key, _)| {
+                        !guard.get(key).map(|c| !c.include_hidden).unwrap_or(false)
+                            && !is_in_flight(&inner, &format!("{}|false", key))
+                    })
+                    .collect()
+            };
+
+            if missing.is_empty() {
+                return;
+            }
+
+            let avail = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4);
+            let workers_per_root = (avail / missing.len().max(1)).clamp(2, 6);
+            let protected: HashSet<String> = missing.iter().map(|(k, _)| k.clone()).collect();
+            let any_inserted = AtomicBool::new(false);
+
+            std::thread::scope(|scope| {
+                for (root_key, root_path) in &missing {
+                    let inner_ref = &inner;
+                    let inserted_ref = &any_inserted;
+                    scope.spawn(move || {
+                        let flight_key = format!("{}|false", root_key);
+                        let Some(FlightAction::Run(_guard)) = acquire_flight(inner_ref, &flight_key)
+                        else {
+                            return;
+                        };
+                        let (dirs, entries, folders_indexed, truncated) =
+                            index_root_parallel(root_path, false, workers_per_root, None);
+                        let now = Instant::now();
+                        let cached = CachedRootIndex {
+                            root_path: root_path.to_string_lossy().to_string(),
+                            root_label: root_display_label(root_path),
+                            dirs,
+                            entries,
+                            folders_indexed,
+                            indexed_at: now,
+                            last_used: now,
+                            include_hidden: false,
+                            truncated,
+                        };
+                        if let Ok(mut roots_guard) = inner_ref.roots.lock() {
+                            roots_guard.insert(root_key.clone(), cached);
+                            inserted_ref.store(true, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+
+            if any_inserted.load(Ordering::Relaxed) {
+                if let Ok(mut roots_guard) = inner.roots.lock() {
+                    evict_lru_roots(&mut roots_guard, &protected);
+                }
+                let _ = save_snapshot_to_disk(&inner);
+            }
+        });
+    }
+
+    pub fn remove_path(&self, path: &Path) {
+        let normalized =
+            normalize_root_path(&path.to_string_lossy()).unwrap_or_else(|| path.to_path_buf());
+        let target_key = norm_dedup_key(&normalized);
+        let parent_dir_key = normalized.parent().map(norm_dedup_key);
+        let file_name_lower = normalized
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase());
+
+        let Ok(mut guard) = self.inner.roots.lock() else {
+            return;
+        };
+
+        for (root_key, cached) in guard.iter_mut() {
+            if !is_same_or_descendant(&target_key, root_key) {
+                continue;
+            }
+            let matching_dirs: HashSet<u32> = match parent_dir_key.as_deref() {
+                Some(pk) => cached
+                    .dirs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, d)| {
+                        (norm_dedup_key(Path::new(d.full_dir_path.as_ref())) == pk)
+                            .then_some(i as u32)
+                    })
+                    .collect(),
+                None => HashSet::new(),
+            };
+            if matching_dirs.is_empty() {
+                continue;
+            }
+            let dirs = &cached.dirs;
+            cached.entries.retain(|entry| {
+                if !matching_dirs.contains(&entry.dir_id) {
+                    return true;
+                }
+                if let Some(ref fn_lower) = file_name_lower {
+                    if entry.file_name.to_lowercase() == *fn_lower {
+                        return false;
+                    }
+                }
+                if let Some(dir) = dirs.get(entry.dir_id as usize) {
+                    let full =
+                        join_dir_and_name(dir.full_dir_path.as_ref(), entry.file_name.as_ref());
+                    if norm_dedup_key(Path::new(&full)) == target_key {
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+    }
+
+    pub fn upsert_path(&self, path: &Path) {
+        let normalized =
+            normalize_root_path(&path.to_string_lossy()).unwrap_or_else(|| path.to_path_buf());
+        if !normalized.exists() || !normalized.is_file() {
+            return;
+        }
+        let Ok(meta) = fs::metadata(&normalized) else {
+            return;
+        };
+        let Some(file_name) = normalized
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+        else {
+            return;
+        };
+        let name_lower = file_name.to_lowercase();
+        let ext_lower = extract_ext_lower(&name_lower).to_string();
+        if is_ignored_fast_file(&name_lower, &ext_lower) {
+            return;
+        }
+        let Some(parent) = normalized.parent() else {
+            return;
+        };
+
+        let target_key = norm_dedup_key(&normalized);
+        let parent_key = norm_dedup_key(parent);
+        let is_hidden = is_hidden_or_system_file(&name_lower, Some(&meta));
+        let size_bytes = meta.len();
+        let modified_epoch = meta
+            .modified()
+            .ok()
+            .map(system_time_to_epoch)
+            .unwrap_or(0);
+        let kind_group = FileKindGroup::from_extension(&ext_lower);
+        let norm_name = normalize_for_search(&file_name);
+
+        let Ok(mut guard) = self.inner.roots.lock() else {
+            return;
+        };
+
+        for (root_key, cached) in guard.iter_mut() {
+            if !is_same_or_descendant(&target_key, root_key) {
+                continue;
+            }
+            if !cached.include_hidden && is_hidden {
+                continue;
+            }
+
+            let dir_id = if let Some(idx) = cached
+                .dirs
+                .iter()
+                .position(|d| norm_dedup_key(Path::new(d.full_dir_path.as_ref())) == parent_key)
+            {
+                idx as u32
+            } else {
+                let rel_folder =
+                    compute_relative_folder_for_root(parent, &cached.root_path, &cached.root_label);
+                let norm_folder = normalize_for_search(&rel_folder);
+                let new_id = cached.dirs.len() as u32;
+                cached.dirs.push(IndexedDir {
+                    full_dir_path: parent.to_string_lossy().to_string().into_boxed_str(),
+                    relative_folder: rel_folder.into_boxed_str(),
+                    norm_folder: norm_folder.into_boxed_str(),
+                });
+                new_id
+            };
+
+            if let Some(existing) = cached
+                .entries
+                .iter_mut()
+                .find(|e| e.dir_id == dir_id && e.file_name.to_lowercase() == name_lower)
+            {
+                existing.file_name = file_name.clone().into_boxed_str();
+                existing.norm_name = norm_name.clone().into_boxed_str();
+                existing.extension = ext_lower.clone().into_boxed_str();
+                existing.size_bytes = size_bytes;
+                existing.modified_epoch = modified_epoch;
+                existing.is_dir = false;
+                existing.kind_group = kind_group;
+            } else {
+                cached.entries.push(IndexedEntry {
+                    file_name: file_name.clone().into_boxed_str(),
+                    norm_name: norm_name.clone().into_boxed_str(),
+                    extension: ext_lower.clone().into_boxed_str(),
+                    dir_id,
+                    size_bytes,
+                    modified_epoch,
+                    is_dir: false,
+                    kind_group,
+                });
+            }
+        }
+    }
+
+    pub fn on_file_moved(&self, src: Option<&Path>, dest: &Path) {
+        if let Some(src_path) = src {
+            self.remove_path(src_path);
+        }
+        self.upsert_path(dest);
     }
 
     pub fn invalidate_root(&self, root: &Path) {
         let key = norm_dedup_key(root);
-        if let Ok(mut guard) = self.roots.lock() {
+        if let Ok(mut guard) = self.inner.roots.lock() {
             guard.remove(&key);
         }
     }
 
     pub fn invalidate_containing_roots(&self, path: &Path) {
         let target_key = norm_dedup_key(path);
-        if let Ok(mut guard) = self.roots.lock() {
+        if let Ok(mut guard) = self.inner.roots.lock() {
             guard.retain(|root_key, _| !is_same_or_descendant(&target_key, root_key));
         }
     }
 
     pub fn clear_all(&self) {
-        if let Ok(mut guard) = self.roots.lock() {
+        if let Ok(mut guard) = self.inner.roots.lock() {
             guard.clear();
         }
     }
@@ -1379,95 +2191,111 @@ impl SearchIndexCache {
                 max_entries_limit: MAX_ENTRIES_PER_ROOT,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 from_cache: true,
+                refreshing_in_background: false,
                 truncated_index: false,
                 searched_roots,
             };
         }
 
-        let ttl = Duration::from_secs(CACHE_TTL_SECS);
+        let soft_ttl = Duration::from_secs(CACHE_SOFT_TTL_SECS);
         let mut all_from_cache = true;
+        let mut refreshing_in_background = false;
+        let mut cold_roots: Vec<(String, PathBuf)> = Vec::new();
 
         for (root_key, root_path) in &valid_roots {
-            let must_force = force_reindex;
-            let flight_key = format!("{}|{}", root_key, include_hidden);
+            if force_reindex {
+                cold_roots.push((root_key.clone(), root_path.clone()));
+                continue;
+            }
 
-            for _attempt in 0..2 {
-                if !must_force {
-                    if let Ok(mut guard) = self.roots.lock() {
-                        if let Some(cached) = guard.get_mut(root_key) {
-                            if cached.include_hidden == include_hidden
-                                && cached.indexed_at.elapsed() < ttl
-                            {
-                                cached.last_used = Instant::now();
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                enum FlightAction<'a> {
-                    Wait(Arc<(Mutex<bool>, Condvar)>),
-                    Run(FlightGuard<'a>),
-                }
-
-                let action = {
-                    let Ok(mut flights) = self.in_flight.lock() else {
-                        break;
-                    };
-                    if let Some(existing) = flights.get(&flight_key) {
-                        FlightAction::Wait(Arc::clone(existing))
+            let cache_state = if let Ok(mut guard) = self.inner.roots.lock() {
+                if let Some(cached) = guard.get_mut(root_key) {
+                    if cached.include_hidden == include_hidden {
+                        cached.last_used = Instant::now();
+                        Some(cached.indexed_at.elapsed() >= soft_ttl)
                     } else {
-                        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-                        flights.insert(flight_key.clone(), Arc::clone(&gate));
-                        FlightAction::Run(FlightGuard {
-                            map: &self.in_flight,
-                            key: flight_key.clone(),
-                            gate,
-                        })
+                        None
                     }
-                };
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
-                match action {
-                    FlightAction::Wait(gate) => {
-                        let (lock, cv) = &*gate;
-                        if let Ok(mut done) = lock.lock() {
-                            while !*done {
-                                done = match cv.wait(done) {
-                                    Ok(g) => g,
-                                    Err(_) => break,
-                                };
-                            }
-                        }
-                        if !must_force {
-                            // Now retry loop and read from cache
-                            continue;
-                        }
-                        // If force_reindex was requested while another scan ran, run a fresh one
-                        continue;
-                    }
-                    FlightAction::Run(_guard) => {
-                        all_from_cache = false;
-                        let (dirs, entries, folders_indexed, truncated) =
-                            index_root_parallel(root_path, include_hidden, on_progress);
-                        let now = Instant::now();
-                        let cached = CachedRootIndex {
-                            root_path: root_path.to_string_lossy().to_string(),
-                            root_label: root_display_label(root_path),
-                            dirs,
-                            entries,
-                            folders_indexed,
-                            indexed_at: now,
-                            last_used: now,
+            match cache_state {
+                Some(is_stale) => {
+                    let flight_key = format!("{}|{}", root_key, include_hidden);
+                    if is_in_flight(&self.inner, &flight_key) {
+                        refreshing_in_background = true;
+                    } else if is_stale {
+                        refreshing_in_background = true;
+                        spawn_background_refresh(
+                            Arc::clone(&self.inner),
+                            root_key.clone(),
+                            root_path.clone(),
                             include_hidden,
-                            truncated,
-                        };
-                        if let Ok(mut roots_guard) = self.roots.lock() {
-                            roots_guard.insert(root_key.clone(), cached);
-                            evict_lru_roots(&mut roots_guard, &seen_root_keys);
-                        }
-                        break;
+                        );
                     }
                 }
+                None => {
+                    cold_roots.push((root_key.clone(), root_path.clone()));
+                }
+            }
+        }
+
+        if !cold_roots.is_empty() {
+            all_from_cache = false;
+            let missing_count = cold_roots.len();
+            let avail = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4);
+            let workers_per_root = if missing_count >= 2 {
+                (avail / missing_count).clamp(2, 6)
+            } else {
+                avail.clamp(2, 8)
+            };
+
+            let any_inserted = if missing_count == 1 {
+                let (root_key, root_path) = &cold_roots[0];
+                index_cold_root(
+                    &self.inner,
+                    root_key,
+                    root_path,
+                    include_hidden,
+                    force_reindex,
+                    workers_per_root,
+                    on_progress,
+                )
+            } else {
+                let inserted_flag = AtomicBool::new(false);
+                std::thread::scope(|scope| {
+                    for (root_key, root_path) in &cold_roots {
+                        let inner_ref = &self.inner;
+                        let inserted_ref = &inserted_flag;
+                        scope.spawn(move || {
+                            if index_cold_root(
+                                inner_ref,
+                                root_key,
+                                root_path,
+                                include_hidden,
+                                force_reindex,
+                                workers_per_root,
+                                on_progress,
+                            ) {
+                                inserted_ref.store(true, Ordering::Relaxed);
+                            }
+                        });
+                    }
+                });
+                inserted_flag.load(Ordering::Relaxed)
+            };
+
+            if any_inserted {
+                if let Ok(mut roots_guard) = self.inner.roots.lock() {
+                    evict_lru_roots(&mut roots_guard, &seen_root_keys);
+                }
+                save_snapshot_background(Arc::clone(&self.inner));
             }
         }
 
@@ -1477,7 +2305,7 @@ impl SearchIndexCache {
         let mut total_indexed = 0usize;
         let mut folders_indexed = 0usize;
 
-        let guard = match self.roots.lock() {
+        let guard = match self.inner.roots.lock() {
             Ok(g) => g,
             Err(_) => {
                 return FastSearchResponse {
@@ -1488,6 +2316,7 @@ impl SearchIndexCache {
                     max_entries_limit: MAX_ENTRIES_PER_ROOT,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     from_cache: all_from_cache,
+                    refreshing_in_background,
                     truncated_index: false,
                     searched_roots,
                 };
@@ -1609,6 +2438,7 @@ impl SearchIndexCache {
             max_entries_limit: MAX_ENTRIES_PER_ROOT,
             elapsed_ms: started.elapsed().as_millis() as u64,
             from_cache: all_from_cache,
+            refreshing_in_background,
             truncated_index: any_truncated,
             searched_roots,
         }
@@ -1701,7 +2531,7 @@ mod tests {
     fn fast_search_indexes_custom_root_and_hits_ram_cache() {
         let root = tempdir().unwrap();
         let cfg = default_config();
-        let cache = SearchIndexCache::new();
+        let cache = SearchIndexCache::new_ephemeral();
 
         let sub = root.path().join("Proyectos").join("2026");
         fs::create_dir_all(&sub).unwrap();
@@ -1726,7 +2556,7 @@ mod tests {
     fn fast_search_force_reindex_picks_up_new_files() {
         let root = tempdir().unwrap();
         let cfg = default_config();
-        let cache = SearchIndexCache::new();
+        let cache = SearchIndexCache::new_ephemeral();
 
         fs::write(root.path().join("uno.txt"), b"1").unwrap();
         let roots = vec![root.path().to_path_buf()];
@@ -1748,7 +2578,7 @@ mod tests {
     fn fast_search_filters_by_kind_and_sorts_results() {
         let root = tempdir().unwrap();
         let cfg = default_config();
-        let cache = SearchIndexCache::new();
+        let cache = SearchIndexCache::new_ephemeral();
 
         fs::create_dir_all(root.path().join("CarpetaAlpha")).unwrap();
         fs::write(root.path().join("pequeno.pdf"), b"a").unwrap();
@@ -1791,7 +2621,7 @@ mod tests {
         let root_a = tempdir().unwrap();
         let root_b = tempdir().unwrap();
         let cfg = default_config();
-        let cache = SearchIndexCache::new();
+        let cache = SearchIndexCache::new_ephemeral();
 
         let nested_a = root_a.path().join("Diseño");
         fs::create_dir_all(&nested_a).unwrap();
@@ -1833,7 +2663,7 @@ mod tests {
     fn fast_search_indexes_deep_multi_folder_tree_and_ranks_folder_plus_name() {
         let root = tempdir().unwrap();
         let cfg = default_config();
-        let cache = SearchIndexCache::new();
+        let cache = SearchIndexCache::new_ephemeral();
 
         // Build > 20 nested directories to confirm the raised depth limit
         let mut deep = root.path().to_path_buf();
@@ -1868,7 +2698,7 @@ mod tests {
     fn fast_search_include_hidden_finds_dotfiles_and_hidden_dirs() {
         let root = tempdir().unwrap();
         let cfg = default_config();
-        let cache = SearchIndexCache::new();
+        let cache = SearchIndexCache::new_ephemeral();
 
         let hidden_dir = root.path().join(".ocultas");
         fs::create_dir_all(&hidden_dir).unwrap();
@@ -1897,7 +2727,7 @@ mod tests {
             fs::write(dir.join(format!("archivo_{}.txt", i)), b"content").unwrap();
         }
 
-        let cache = Arc::new(SearchIndexCache::new());
+        let cache = Arc::new(SearchIndexCache::new_ephemeral());
         let cfg = Arc::new(default_config());
         let root_path = root.path().to_path_buf();
 
@@ -1921,7 +2751,7 @@ mod tests {
     fn invalidate_containing_roots_clears_parent_drive_or_folder_cache() {
         let root = tempdir().unwrap();
         let cfg = default_config();
-        let cache = SearchIndexCache::new();
+        let cache = SearchIndexCache::new_ephemeral();
 
         let sub = root.path().join("Trabajo").join("2026");
         fs::create_dir_all(&sub).unwrap();
@@ -1957,7 +2787,7 @@ mod tests {
 
     #[test]
     fn fast_search_large_index_parallel_scan_and_partial_sort() {
-        let cache = SearchIndexCache::new();
+        let cache = SearchIndexCache::new_ephemeral();
         let cfg = default_config();
         let fake_root = PathBuf::from(r"D:\__synthetic_large_index__");
         let root_key = norm_dedup_key(&fake_root);
@@ -1999,11 +2829,11 @@ mod tests {
         assert_eq!(matches.len(), total);
 
         // Verify partial sort matches exact expected order for largest/newest/name
-        let mut guard = cache.roots.lock().unwrap();
+        let mut guard = cache.inner.roots.lock().unwrap();
         guard.insert(root_key, cached);
         drop(guard);
 
-        let cached_ref = cache.roots.lock().unwrap();
+        let cached_ref = cache.inner.roots.lock().unwrap();
         let entry_ref = cached_ref.values().next().unwrap();
         let mut subset = scan_cached_root_matches(0, entry_ref, "documents", "doc_", &["doc_"]);
         subset.select_nth_unstable_by(5, |a, b| b.size_bytes.cmp(&a.size_bytes));
@@ -2012,5 +2842,110 @@ mod tests {
         assert_eq!(subset[0].size_bytes, ((total - 1) as u64) * 10);
         assert_eq!(subset[4].size_bytes, ((total - 5) as u64) * 10);
         assert_eq!(cfg.watch_dir.is_empty(), false);
+    }
+
+    #[test]
+    fn persists_and_reloads_binary_index_snapshot() {
+        let root = tempdir().unwrap();
+        let snap_dir = tempdir().unwrap();
+        let snap_path = snap_dir.path().join("search_index_v1.bin");
+        let cfg = default_config();
+
+        let sub = root.path().join("Contratos");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("Acuerdo_2026.pdf"), b"pdf-content").unwrap();
+
+        let cache = SearchIndexCache::with_disk_path(snap_path.clone());
+        let roots = vec![root.path().to_path_buf()];
+        let initial = cache.search(&roots, &cfg, "acuerdo", None, None, false, false, 20);
+        assert!(!initial.from_cache);
+        assert_eq!(initial.total_matches, 1);
+
+        cache.save_snapshot_sync().unwrap();
+        assert!(snap_path.exists());
+
+        let reloaded = SearchIndexCache::with_disk_path(snap_path);
+        let loaded_roots = reloaded.load_from_disk_sync().unwrap();
+        assert_eq!(loaded_roots, 1);
+
+        let hit = reloaded.search(&roots, &cfg, "acuerdo", None, None, false, false, 20);
+        assert!(hit.from_cache);
+        assert_eq!(hit.total_matches, 1);
+        assert_eq!(hit.hits[0].file_name, "Acuerdo_2026.pdf");
+        assert_eq!(hit.hits[0].relative_folder, "Contratos");
+        assert!(hit.folders_indexed >= 1);
+    }
+
+    #[test]
+    fn stale_while_revalidate_serves_immediately_without_blocking() {
+        let root = tempdir().unwrap();
+        let cfg = default_config();
+        let cache = SearchIndexCache::new_ephemeral();
+
+        fs::write(root.path().join("vigente.txt"), b"ok").unwrap();
+        let root_path = root.path().to_path_buf();
+        let root_key = norm_dedup_key(&root_path);
+
+        let stale_instant = Instant::now() - Duration::from_secs(CACHE_SOFT_TTL_SECS + 60);
+        let cached = CachedRootIndex {
+            root_path: root_path.to_string_lossy().to_string(),
+            root_label: root_display_label(&root_path),
+            dirs: vec![IndexedDir {
+                full_dir_path: root_path.to_string_lossy().to_string().into_boxed_str(),
+                relative_folder: root_display_label(&root_path).into_boxed_str(),
+                norm_folder: normalize_for_search(&root_display_label(&root_path)).into_boxed_str(),
+            }],
+            entries: vec![IndexedEntry {
+                file_name: Box::from("vigente.txt"),
+                norm_name: Box::from("vigente.txt"),
+                extension: Box::from("txt"),
+                dir_id: 0,
+                size_bytes: 2,
+                modified_epoch: 1_700_000_000,
+                is_dir: false,
+                kind_group: FileKindGroup::Documents,
+            }],
+            folders_indexed: 1,
+            indexed_at: stale_instant,
+            last_used: stale_instant,
+            include_hidden: false,
+            truncated: false,
+        };
+
+        cache.inner.roots.lock().unwrap().insert(root_key, cached);
+
+        let res = cache.search(&[root_path], &cfg, "vigente", None, None, false, false, 20);
+        assert!(res.from_cache);
+        assert!(res.refreshing_in_background);
+        assert_eq!(res.total_matches, 1);
+        assert_eq!(res.hits[0].file_name, "vigente.txt");
+    }
+
+    #[test]
+    fn incremental_on_file_moved_updates_cache_without_dropping_root() {
+        let root = tempdir().unwrap();
+        let cfg = default_config();
+        let cache = SearchIndexCache::new_ephemeral();
+
+        let src = root.path().join("a.txt");
+        let dest = root.path().join("b.txt");
+        fs::write(&src, b"hello").unwrap();
+
+        let roots = vec![root.path().to_path_buf()];
+        let first = cache.search(&roots, &cfg, "a.txt", None, None, false, false, 20);
+        assert!(!first.from_cache);
+        assert_eq!(first.total_matches, 1);
+
+        fs::rename(&src, &dest).unwrap();
+        cache.on_file_moved(Some(&src), &dest);
+
+        let find_b = cache.search(&roots, &cfg, "b.txt", None, None, false, false, 20);
+        assert!(find_b.from_cache);
+        assert_eq!(find_b.total_matches, 1);
+        assert_eq!(find_b.hits[0].file_name, "b.txt");
+
+        let find_a = cache.search(&roots, &cfg, "a.txt", None, None, false, false, 20);
+        assert!(find_a.from_cache);
+        assert_eq!(find_a.total_matches, 0);
     }
 }
