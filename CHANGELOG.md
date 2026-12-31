@@ -3,6 +3,13 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
+## [0.4.2] - 2026-12-31
+
+### Mejorado
+- **Rediseño Frosted Baltic Glass:** paneles, barra superior, KPIs, buscador y overlays (`Quick Look`, `QuickSearch`, aviso flotante y modales) actualizados con vidrio esmerilado, brillo especular superior, fondo glaciar sutil y `backdrop-filter` acotado para mantener fluidez y contraste WCAG AA en WebView2.
+- **Marca y botones más limpios:** emblema SVG geométrico propio sin fondo en la barra lateral y eliminación de los iconos redundantes en **Organizar ahora** y **Probar aviso**.
+- **Microinteracciones y microanimaciones de iconos:** respuesta táctil al presionar (`scale(0.97)`), realce sutil de filas e insignias de categoría y 13 microanimaciones semánticas GPU-only (`.mi-*`) activadas al pasar el mouse (respetando `prefers-reduced-motion` y apertura instantánea `0 ms` en `Ctrl+K` / `Ctrl+Shift+A`).
+
 ## [0.4.1] - 2026-12-31
 
 ### Añadido

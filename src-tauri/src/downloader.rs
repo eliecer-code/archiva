@@ -31,7 +31,7 @@ const MAX_SEGMENTS: u32 = 16;
 const MIN_SEGMENTS: u32 = 1;
 const MAX_RETRIES: u32 = 3;
 const TICK_INTERVAL_MS: u64 = 220;
-const USER_AGENT_STR: &str = "Archiva/0.4.1";
+const USER_AGENT_STR: &str = "Archiva/0.4.2";
 
 #[derive(Debug, Clone, Default)]
 pub struct DownloadRequestOptions {

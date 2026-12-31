@@ -4,7 +4,7 @@
 
 **Organizador automático de descargas, acelerador HTTP multi-conexión, buscador paralelo de disco completo y previsualizador rápido (Quick Look) para Windows.**
 
-[![Versión](https://img.shields.io/badge/versión-v0.4.0-1b4d7a?style=flat-square)](https://github.com/eliecer-code/archiva/releases/latest)
+[![Versión](https://img.shields.io/badge/versión-v0.4.2-1b4d7a?style=flat-square)](https://github.com/eliecer-code/archiva/releases/latest)
 [![Plataforma](https://img.shields.io/badge/plataforma-Windows%2010%20%2F%2011-0f172a?style=flat-square)](https://github.com/eliecer-code/archiva/releases)
 [![Rust](https://img.shields.io/badge/Rust-2021-b45309?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-0e7490?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app/)
