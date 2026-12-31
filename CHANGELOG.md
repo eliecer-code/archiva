@@ -3,6 +3,17 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
+## [0.4.1] - 2026-12-31
+
+### Añadido
+- **Buscador global flotante independiente (`Ctrl+Shift+A`):** al presionar el atajo global en Windows (o desde la bandeja del sistema), ahora se abre únicamente la ventana flotante tipo Spotlight (`740 × 560`, siempre encima, centrada arriba) sin mostrar la ventana principal de Archiva. Se oculta automáticamente con `Esc`, al volver a pulsar `Ctrl+Shift+A` o al perder el foco (protegida mientras se usa el selector nativo de carpetas).
+- **Opción «Todo el PC»:** tanto la ventana flotante como **Buscador** incluyen el alcance **Todo el PC** para buscar simultáneamente en todos los discos detectados (`C:\`, `D:\`, etc.), manteniendo también el acceso individual a cada disco, `Descargas` y carpetas fijadas.
+
+### Mejorado
+- **Caché binaria persistente y recarga *Stale-While-Revalidate* (SWR):** el índice de discos se guarda de forma atómica en `search_index_v1.bin` y se precarga al iniciar Archiva (calentamiento silencioso de discos fijos en segundo plano). Tras 30 minutos, los resultados se siguen entregando al instante desde memoria mientras se revalida el índice silenciosamente en segundo plano.
+- **Indexación multi-disco paralela y optimización de `C:\`:** al indexar varios discos en frío se procesan en paralelo ajustando los hilos por unidad, y se omiten carpetas internas del sistema operativo en la raíz del disco (`Windows`, `Windows.old`, `ProgramData`, `PerfLogs`, `Recovery`, etc.) cuando *Ocultos* está desactivado.
+- **Actualizaciones incrementales sin reindexar todo el disco:** al descargar, mover, deshacer u organizar archivos, Archiva actualiza únicamente las rutas afectadas (`upsert_path` / `on_file_moved`) manteniendo caliente la caché completa de `C:\` y `D:\`.
+
 ## [0.4.0] - 2026-12-31
 
 ### Añadido
