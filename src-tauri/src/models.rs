@@ -246,6 +246,61 @@ pub struct BrowserIntegrationStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewSlide {
+    pub number: usize,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveEntryPreview {
+    pub name: String,
+    pub size_bytes: u64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderEntryPreview {
+    pub name: String,
+    pub full_path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilePreviewData {
+    /// "image" | "pdf" | "video" | "audio" | "text" | "csv" | "docx" | "xlsx" | "pptx" | "archive" | "folder" | "unsupported"
+    pub kind: String,
+    pub file_name: String,
+    pub extension: String,
+    pub full_path: String,
+    pub parent_dir: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub created_at: Option<String>,
+    pub color_token: String,
+    pub origin_domain: Option<String>,
+    pub mime_type: String,
+    pub media_url: Option<String>,
+    pub image_width: Option<u32>,
+    pub image_height: Option<u32>,
+    pub text_content: Option<String>,
+    pub text_truncated: bool,
+    pub line_count: Option<usize>,
+    pub paragraphs: Vec<String>,
+    pub table_headers: Vec<String>,
+    pub table_rows: Vec<Vec<String>>,
+    pub sheet_names: Vec<String>,
+    pub slides: Vec<PreviewSlide>,
+    pub archive_entries: Vec<ArchiveEntryPreview>,
+    pub archive_total_entries: usize,
+    pub archive_total_uncompressed_bytes: u64,
+    pub folder_entries: Vec<FolderEntryPreview>,
+    pub folder_total_items: usize,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveResult {
     pub entry: Option<HistoryEntry>,
     pub is_preview: bool,
