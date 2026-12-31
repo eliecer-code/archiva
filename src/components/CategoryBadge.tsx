@@ -25,27 +25,27 @@ export function CategoryBadge({ colorToken, size = "md" }: CategoryBadgeProps) {
       case "pdf":
       case "word":
       case "text":
-        return <FileText size={iconSize} strokeWidth={1.75} />;
+        return <FileText size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "image":
-        return <FileImage size={iconSize} strokeWidth={1.75} />;
+        return <FileImage size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "sheet":
-        return <FileSpreadsheet size={iconSize} strokeWidth={1.75} />;
+        return <FileSpreadsheet size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "slides":
-        return <Presentation size={iconSize} strokeWidth={1.75} />;
+        return <Presentation size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "video":
-        return <FileVideo size={iconSize} strokeWidth={1.75} />;
+        return <FileVideo size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "audio":
-        return <FileAudio size={iconSize} strokeWidth={1.75} />;
+        return <FileAudio size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "archive":
-        return <FileArchive size={iconSize} strokeWidth={1.75} />;
+        return <FileArchive size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "installer":
-        return <Package size={iconSize} strokeWidth={1.75} />;
+        return <Package size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "system":
-        return <HardDrive size={iconSize} strokeWidth={1.75} />;
+        return <HardDrive size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       case "code":
-        return <FileCode2 size={iconSize} strokeWidth={1.75} />;
+        return <FileCode2 size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
       default:
-        return <Folder size={iconSize} strokeWidth={1.75} />;
+        return <Folder size={iconSize} strokeWidth={1.75} className="cat-badge-icon" />;
     }
   };
 

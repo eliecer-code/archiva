@@ -254,7 +254,7 @@ export function DownloadsView({
               <div className="dl-dest-group">
                 {customDir ? (
                   <span className="dl-dest-badge" title={customDir}>
-                    <Folder size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <Folder size={13} strokeWidth={1.75} className="mi-folder" aria-hidden="true" />
                     <span className="dl-dest-badge-name">{baseFolderName(customDir)}</span>
                     <button
                       type="button"
@@ -272,7 +272,7 @@ export function DownloadsView({
                     className="btn btn-secondary"
                     onClick={handlePickCustomDir}
                   >
-                    <FolderOpen size={14} strokeWidth={1.75} />
+                    <FolderOpen size={14} strokeWidth={1.75} className="mi-folder" />
                     <span>Carpeta</span>
                   </button>
                 )}
@@ -284,7 +284,7 @@ export function DownloadsView({
               className="btn btn-primary"
               disabled={starting || !url.trim()}
             >
-              <ArrowDownToLine size={14} strokeWidth={1.85} />
+              <ArrowDownToLine size={14} strokeWidth={1.85} className="mi-download" />
               <span>{starting ? "Iniciando…" : "Descargar"}</span>
             </button>
           </div>
@@ -470,7 +470,7 @@ export function DownloadsView({
                               )
                             }
                           >
-                            <RotateCcw size={13} strokeWidth={1.75} />
+                            <RotateCcw size={13} strokeWidth={1.75} className="mi-undo" />
                             <span>Reintentar</span>
                           </button>
                           <button
@@ -509,7 +509,7 @@ export function DownloadsView({
                               );
                             }}
                           >
-                            <FolderOpen size={13} strokeWidth={1.75} />
+                            <FolderOpen size={13} strokeWidth={1.75} className="mi-folder" />
                             <span>Abrir</span>
                           </button>
                           <button
