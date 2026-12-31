@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
   Folder,
   FolderOpen,
   HardDrive,
@@ -25,12 +26,14 @@ import type {
   AppConfig,
   FastSearchHit,
   FastSearchResponse,
+  PreviewTarget,
   SearchIndexProgress,
   SearchKindFilter,
   SearchSortBy,
   SystemDriveInfo,
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
+import { FilePreviewModal } from "./FilePreviewModal";
 
 interface SearchViewProps {
   config: AppConfig | null;
@@ -99,6 +102,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
   const [loading, setLoading] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -250,6 +254,26 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
 
   const hits = response?.hits ?? [];
 
+  const previewItems = useMemo<PreviewTarget[]>(
+    () =>
+      hits.map((h) => ({
+        path: h.full_path,
+        fileName: h.file_name,
+        isDir: h.is_dir,
+      })),
+    [hits]
+  );
+
+  useEffect(() => {
+    setPreviewIndex(null);
+  }, [query, scopeMode, activeCustomRoot]);
+
+  useEffect(() => {
+    if (previewIndex !== null && previewIndex >= hits.length) {
+      setPreviewIndex(null);
+    }
+  }, [previewIndex, hits.length]);
+
   useEffect(() => {
     if (hits.length === 0) return;
     const clamped = Math.min(activeIndex, hits.length - 1);
@@ -357,6 +381,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
   }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (previewIndex !== null) return;
     if (e.key === "ArrowDown") {
       if (hits.length === 0) return;
       e.preventDefault();
@@ -365,6 +390,15 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
       if (hits.length === 0) return;
       e.preventDefault();
       setActiveIndex((prev) => (prev - 1 + hits.length) % hits.length);
+    } else if (e.key === " ") {
+      const target = hits[activeIndex];
+      if (!target) return;
+      const tag = (document.activeElement?.tagName ?? "").toUpperCase();
+      const inEditable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON";
+      if (e.ctrlKey || (!e.metaKey && !e.altKey && !inEditable)) {
+        e.preventDefault();
+        setPreviewIndex(activeIndex);
+      }
     } else if (e.key === "Enter") {
       const target = hits[activeIndex];
       if (!target) return;
@@ -695,6 +729,15 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
                   <div className="sv-row-actions">
                     <button
                       type="button"
+                      className="icon-btn"
+                      onClick={() => setPreviewIndex(idx)}
+                      title="Vista previa rápida (Ctrl+Espacio)"
+                      aria-label="Vista previa rápida"
+                    >
+                      <Eye size={14} strokeWidth={1.85} />
+                    </button>
+                    <button
+                      type="button"
                       className="btn btn-quiet btn-sm"
                       onClick={() => void handleOpenHit(hit)}
                       title={hit.is_dir ? "Abrir carpeta (Enter)" : "Abrir archivo (Enter)"}
@@ -731,6 +774,46 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
           </div>
         )}
       </section>
+
+      {previewIndex !== null && previewItems[previewIndex] && (
+        <FilePreviewModal
+          items={previewItems}
+          currentIndex={previewIndex}
+          onNavigate={setPreviewIndex}
+          onClose={() => {
+            setPreviewIndex(null);
+            inputRef.current?.focus();
+          }}
+          onOpenPath={(path, isDir) => {
+            void (async () => {
+              try {
+                if (isDir) {
+                  await invoke("open_folder", { path });
+                } else {
+                  await invoke("open_file_default", { path });
+                }
+              } catch (err) {
+                onNotice(
+                  "error",
+                  typeof err === "string" ? err : "No se pudo abrir el elemento."
+                );
+              }
+            })();
+          }}
+          onRevealPath={(path) => {
+            void (async () => {
+              try {
+                await invoke("reveal_file", { path });
+              } catch (err) {
+                onNotice(
+                  "error",
+                  typeof err === "string" ? err : "No se pudo mostrar en el Explorador."
+                );
+              }
+            })();
+          }}
+        />
+      )}
     </div>
   );
 }

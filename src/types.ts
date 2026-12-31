@@ -204,6 +204,76 @@ export interface BrowserIntegrationStatus {
   manifest_path: string;
 }
 
+export type PreviewKind =
+  | "image"
+  | "pdf"
+  | "video"
+  | "audio"
+  | "text"
+  | "csv"
+  | "docx"
+  | "xlsx"
+  | "pptx"
+  | "archive"
+  | "folder"
+  | "unsupported";
+
+export interface PreviewTarget {
+  path: string;
+  fileName?: string;
+  isDir?: boolean;
+}
+
+export interface PreviewSlide {
+  number: number;
+  lines: string[];
+}
+
+export interface ArchiveEntryPreview {
+  name: string;
+  size_bytes: number;
+  is_dir: boolean;
+}
+
+export interface FolderEntryPreview {
+  name: string;
+  full_path: string;
+  is_dir: boolean;
+  size_bytes: number;
+  modified_at: string;
+}
+
+export interface FilePreviewData {
+  kind: PreviewKind;
+  file_name: string;
+  extension: string;
+  full_path: string;
+  parent_dir: string;
+  size_bytes: number;
+  modified_at: string;
+  created_at: string | null;
+  color_token: string;
+  origin_domain: string | null;
+  mime_type: string;
+  media_url: string | null;
+  image_width: number | null;
+  image_height: number | null;
+  text_content: string | null;
+  text_truncated: boolean;
+  line_count: number | null;
+  paragraphs: string[];
+  table_headers: string[];
+  table_rows: string[][];
+  sheet_names: string[];
+  slides: PreviewSlide[];
+  archive_entries: ArchiveEntryPreview[];
+  archive_total_entries: number;
+  archive_total_uncompressed_bytes: number;
+  folder_entries: FolderEntryPreview[];
+  folder_total_items: number;
+  note: string | null;
+}
+
 export interface MoveResult {
   entry: HistoryEntry | null;
   is_preview: boolean;

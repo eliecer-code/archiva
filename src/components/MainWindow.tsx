@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Eye,
   FolderCog,
   FolderOpen,
   FolderSync,
@@ -41,9 +42,11 @@ import type {
   MainTab,
   OrganizeReport,
   OrganizedFileHit,
+  PreviewTarget,
   BrowserIntegrationStatus,
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
+import { FilePreviewModal } from "./FilePreviewModal";
 import { RoutePill } from "./RoutePill";
 import { DownloadsView } from "./DownloadsView";
 import { SearchView } from "./SearchView";
@@ -94,6 +97,10 @@ export function MainWindow() {
 
   // Quick search state (instant open/close)
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [activityPreview, setActivityPreview] = useState<{
+    items: PreviewTarget[];
+    index: number;
+  } | null>(null);
 
   // Update dialog & first-run onboarding state
   const [snoozedVersion, setSnoozedVersion] = useState<string | null>(null);
@@ -243,6 +250,26 @@ export function MainWindow() {
       );
     });
   }, [history, search, filterMode]);
+
+  const folderPreviewItems = useMemo<PreviewTarget[]>(
+    () =>
+      folderHits.map((h) => ({
+        path: h.full_path,
+        fileName: h.file_name,
+        isDir: false,
+      })),
+    [folderHits]
+  );
+
+  const historyPreviewItems = useMemo<PreviewTarget[]>(
+    () =>
+      filteredHistory.map((e) => ({
+        path: e.undone ? e.source_path : e.dest_path,
+        fileName: e.file_name,
+        isDir: false,
+      })),
+    [filteredHistory]
+  );
 
   const saveConfig = useCallback(
     async (next: AppConfig, successText?: string) => {
@@ -887,7 +914,7 @@ export function MainWindow() {
                       </div>
                     ) : (
                       <div>
-                        {folderHits.map((hit) => (
+                        {folderHits.map((hit, hitIdx) => (
                           <div key={hit.full_path} className="activity-row">
                             <div className="file-cell">
                               <CategoryBadge colorToken={hit.color_token} />
@@ -911,6 +938,17 @@ export function MainWindow() {
                             </div>
 
                             <div className="row-actions">
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                onClick={() =>
+                                  setActivityPreview({ items: folderPreviewItems, index: hitIdx })
+                                }
+                                title="Vista previa rápida"
+                                aria-label="Vista previa rápida"
+                              >
+                                <Eye size={13} strokeWidth={1.85} />
+                              </button>
                               <button
                                 type="button"
                                 className="btn btn-quiet btn-sm"
@@ -981,7 +1019,7 @@ export function MainWindow() {
                     </div>
                   ) : (
                     <div>
-                      {filteredHistory.map((entry) => (
+                      {filteredHistory.map((entry, entryIdx) => (
                         <div
                           key={entry.id}
                           className="activity-row"
@@ -1011,6 +1049,17 @@ export function MainWindow() {
                           </div>
 
                           <div className="row-actions">
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() =>
+                                setActivityPreview({ items: historyPreviewItems, index: entryIdx })
+                              }
+                              title="Vista previa rápida"
+                              aria-label="Vista previa rápida"
+                            >
+                              <Eye size={13} strokeWidth={1.85} />
+                            </button>
                             <button
                               type="button"
                               className="btn btn-quiet btn-sm"
@@ -1615,6 +1664,27 @@ export function MainWindow() {
         rules={config?.rules ?? []}
         onSelectRule={() => setActiveTab("rules")}
       />
+
+      {activityPreview && activityPreview.items[activityPreview.index] && (
+        <FilePreviewModal
+          items={activityPreview.items}
+          currentIndex={activityPreview.index}
+          onNavigate={(nextIdx) =>
+            setActivityPreview((prev) => (prev ? { ...prev, index: nextIdx } : null))
+          }
+          onClose={() => setActivityPreview(null)}
+          onOpenPath={(path, isDir) => {
+            if (isDir) {
+              void invoke("open_folder", { path }).catch(() => {});
+            } else {
+              void handleOpenDiskFile(path);
+            }
+          }}
+          onRevealPath={(path) => {
+            void handleRevealDiskFile(path);
+          }}
+        />
+      )}
 
       <UpdateDialog
         open={showUpdateDialog}

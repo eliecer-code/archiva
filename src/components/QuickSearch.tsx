@@ -8,6 +8,7 @@ import {
   CornerDownLeft,
   Download,
   ExternalLink,
+  Eye,
   Folder,
   FolderCog,
   FolderOpen,
@@ -29,10 +30,12 @@ import type {
   FastSearchHit,
   FastSearchResponse,
   HistoryEntry,
+  PreviewTarget,
   SearchIndexProgress,
   SystemDriveInfo,
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
+import { FilePreviewModal } from "./FilePreviewModal";
 
 interface QuickSearchProps {
   open: boolean;
@@ -86,6 +89,7 @@ export function QuickSearch({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [scopeMode, setScopeMode] = useState<QuickScope>("watch");
   const [customRoot, setCustomRoot] = useState<string | null>(null);
   const [drives, setDrives] = useState<SystemDriveInfo[]>([]);
@@ -105,6 +109,7 @@ export function QuickSearch({
     setQuery("");
     setActiveIndex(0);
     setCopiedKey(null);
+    setPreviewIndex(null);
     setIndexProgress(null);
     inputRef.current?.focus();
 
@@ -303,8 +308,32 @@ export function QuickSearch({
     [groups]
   );
 
+  const { previewItems, previewIndexByKey } = useMemo(() => {
+    const items: PreviewTarget[] = [];
+    const indexMap = new Map<string, number>();
+    for (const item of flatItems) {
+      if (item.kind === "file") {
+        indexMap.set(item.key, items.length);
+        items.push({
+          path: item.file.full_path,
+          fileName: item.file.file_name,
+          isDir: item.file.is_dir,
+        });
+      } else if (item.kind === "history") {
+        indexMap.set(item.key, items.length);
+        items.push({
+          path: item.targetPath,
+          fileName: item.entry.file_name,
+          isDir: false,
+        });
+      }
+    }
+    return { previewItems: items, previewIndexByKey: indexMap };
+  }, [flatItems]);
+
   useEffect(() => {
     setActiveIndex(0);
+    setPreviewIndex(null);
   }, [query, scopeMode, customRoot]);
 
   useEffect(() => {
@@ -408,10 +437,22 @@ export function QuickSearch({
     if (!open) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (previewIndex !== null) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         onClose();
+        return;
+      }
+      if (e.key === " " && e.ctrlKey) {
+        const target = flatItems[activeIndex];
+        if (!target) return;
+        const pIdx = previewIndexByKey.get(target.key);
+        if (pIdx !== undefined) {
+          e.preventDefault();
+          e.stopPropagation();
+          setPreviewIndex(pIdx);
+        }
         return;
       }
       if (e.key === "ArrowDown") {
@@ -440,7 +481,7 @@ export function QuickSearch({
 
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, onClose, flatItems, activeIndex, executeItem, handleRevealFile]);
+  }, [open, onClose, flatItems, activeIndex, previewIndex, previewIndexByKey, executeItem, handleRevealFile]);
 
   if (!open) return null;
 
@@ -508,6 +549,19 @@ export function QuickSearch({
                     className="btn btn-quiet btn-sm qs-copy-btn"
                     onClick={(e) => {
                       e.stopPropagation();
+                      const pIdx = previewIndexByKey.get(item.key);
+                      if (pIdx !== undefined) setPreviewIndex(pIdx);
+                    }}
+                    title="Vista previa rápida (Ctrl+Espacio)"
+                    aria-label="Vista previa rápida"
+                  >
+                    <Eye size={12} strokeWidth={1.85} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-sm qs-copy-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
                       void executeItem(item);
                     }}
                     title={item.file.is_dir ? "Abrir carpeta" : "Abrir archivo"}
@@ -569,6 +623,19 @@ export function QuickSearch({
                   </span>
                 </div>
                 <div className="qs-row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-quiet btn-sm qs-copy-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const pIdx = previewIndexByKey.get(item.key);
+                      if (pIdx !== undefined) setPreviewIndex(pIdx);
+                    }}
+                    title="Vista previa rápida (Ctrl+Espacio)"
+                    aria-label="Vista previa rápida"
+                  >
+                    <Eye size={12} strokeWidth={1.85} />
+                  </button>
                   <button
                     type="button"
                     className="btn btn-quiet btn-sm qs-copy-btn"
@@ -858,6 +925,10 @@ export function QuickSearch({
               <span>Navegar</span>
             </span>
             <span className="qs-footer-hint">
+              <kbd className="kbd">Ctrl+Espacio</kbd>
+              <span>Vista previa</span>
+            </span>
+            <span className="qs-footer-hint">
               <kbd className="kbd">Enter</kbd>
               <span>Abrir</span>
             </span>
@@ -873,6 +944,18 @@ export function QuickSearch({
           )}
         </div>
       </div>
+
+      {previewIndex !== null && previewItems[previewIndex] && (
+        <FilePreviewModal
+          items={previewItems}
+          currentIndex={previewIndex}
+          onNavigate={setPreviewIndex}
+          onClose={() => {
+            setPreviewIndex(null);
+            inputRef.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

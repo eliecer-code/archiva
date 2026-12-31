@@ -3,6 +3,18 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
+## [0.4.0] - 2026-12-31
+
+### Añadido
+- **Previsualizador rápido flotante (estilo Quick Look / Peek):** inspecciona archivos y carpetas al instante desde **Buscador**, la paleta rápida **`Ctrl+K` / `Ctrl+Shift+A`** y **Actividad** usando el botón de vista previa o los atajos **`Espacio`** / **`Ctrl+Espacio`**, con navegación **`←` / `→`** entre resultados, **`Enter`** para abrir y **`Shift+Enter`** para mostrar en el Explorador.
+- **Soporte multiformato en Rust puro (sin dependencias externas):**
+  - **Imágenes** (`png`, `jpg`, `jpeg`, `webp`, `gif`, `bmp`, `ico`, `svg`, `avif`) con dimensiones reales.
+  - **PDF** con el visor nativo integrado de WebView2 (zoom, páginas y búsqueda).
+  - **Video y audio** (`mp4`, `webm`, `m4v`, `mov`, `mp3`, `wav`, `ogg`, `m4a`, `aac`, `flac`, `opus`) mediante servidor local de streaming seguro con token de sesión y soporte de rangos HTTP (`206 Partial Content`).
+  - **Texto, código, JSON y Markdown** (lectura acotada a `128 KiB` y formateo legible de JSON) y tablas **CSV / TSV** con autodetección de delimitador (`,`, `;`, tabulador).
+  - **Documentos Office** (`.docx`, `.xlsx`, `.pptx`) extraídos directamente del XML interno sin necesidad de tener Microsoft Office instalado.
+  - **Comprimidos `.zip`** (listado interno y tamaño descomprimido sin extraer), **carpetas** (con navegación interna y botón **Volver**) y ficha completa de metadatos para otros formatos.
+
 ## [0.3.1] - 2026-12-31
 
 ### Añadido

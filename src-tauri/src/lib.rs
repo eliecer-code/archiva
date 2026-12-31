@@ -5,6 +5,7 @@ mod downloader;
 mod models;
 mod native_host;
 mod organizer;
+mod preview;
 mod search;
 mod smart;
 mod watcher;
@@ -50,6 +51,7 @@ pub struct AppState {
     pub watcher: Mutex<WatcherService>,
     pub downloader: Arc<DownloadManager>,
     pub search_index: Arc<search::SearchIndexCache>,
+    pub preview_server: Option<Arc<preview::PreviewMediaServer>>,
 }
 
 fn build_snapshot(state: &AppState) -> AppSnapshot {
@@ -809,6 +811,25 @@ fn clear_search_cache(state: State<AppState>, root: Option<String>) {
 }
 
 #[tauri::command]
+async fn get_file_preview(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<models::FilePreviewData, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "Estado ocupado".to_string())?;
+    let server = state.preview_server.clone();
+    let target = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        preview::build_file_preview(&target, &cfg, server.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Error al previsualizar archivo: {}", e))?
+}
+
+#[tauri::command]
 fn get_browser_integration_status(app: AppHandle) -> BrowserIntegrationStatus {
     native_host::get_status(&app)
 }
@@ -929,6 +950,7 @@ pub fn run() {
         watcher: Mutex::new(WatcherService::new()),
         downloader: Arc::new(DownloadManager::new()),
         search_index: Arc::new(search::SearchIndexCache::new()),
+        preview_server: preview::start_preview_server(),
     };
 
     tauri::Builder::default()
@@ -1139,6 +1161,7 @@ pub fn run() {
             list_system_drives,
             fast_search_files,
             clear_search_cache,
+            get_file_preview,
             open_file_default,
             open_folder,
             reveal_file,
