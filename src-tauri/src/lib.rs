@@ -26,6 +26,7 @@ use organizer::{
 use smart::extract_zip_safely;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -38,10 +39,13 @@ use watcher::WatcherService;
 pub const STATE_UPDATED_EVENT: &str = "archiva:state-updated";
 pub const DOWNLOADS_UPDATED_EVENT: &str = "archiva:downloads-updated";
 pub const OPEN_QUICK_SEARCH_EVENT: &str = "archiva:open-quick-search";
+pub const FOCUS_RULES_EVENT: &str = "archiva:focus-rules";
 pub const SEARCH_INDEX_PROGRESS_EVENT: &str = "archiva:search-index-progress";
 pub const POPUP_WIDTH_LOGICAL: f64 = 440.0;
 pub const POPUP_HEIGHT_LOGICAL: f64 = 332.0;
 pub const POPUP_MARGIN_LOGICAL: f64 = 16.0;
+pub const SPOTLIGHT_WIDTH_LOGICAL: f64 = 740.0;
+pub const SPOTLIGHT_HEIGHT_LOGICAL: f64 = 560.0;
 
 pub struct AppState {
     pub config: Mutex<AppConfig>,
@@ -52,6 +56,7 @@ pub struct AppState {
     pub downloader: Arc<DownloadManager>,
     pub search_index: Arc<search::SearchIndexCache>,
     pub preview_server: Option<Arc<preview::PreviewMediaServer>>,
+    pub spotlight_dialog_open: AtomicBool,
 }
 
 fn build_snapshot(state: &AppState) -> AppSnapshot {
@@ -109,14 +114,7 @@ pub fn make_downloader_callbacks(app: AppHandle) -> (OnUpdateCallback, OnComplet
             history.truncate(config::MAX_HISTORY_ENTRIES);
             let _ = save_history(&history);
         }
-        if let Ok(cfg) = state.config.lock() {
-            state
-                .search_index
-                .invalidate_containing_roots(Path::new(&cfg.watch_dir));
-        }
-        if let Some(parent) = done.final_path.parent() {
-            state.search_index.invalidate_containing_roots(parent);
-        }
+        state.search_index.upsert_path(&done.final_path);
         emit_state_updated(&app_done);
     });
 
@@ -149,6 +147,41 @@ pub fn show_and_position_popup(app: &AppHandle) {
 
     let _ = popup.show();
     let _ = popup.set_always_on_top(true);
+}
+
+pub fn show_and_position_spotlight(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("spotlight") else {
+        return;
+    };
+
+    if let Ok(Some(monitor)) = win.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let work = monitor.work_area();
+        let w = (SPOTLIGHT_WIDTH_LOGICAL * scale).round() as i32;
+        let h = (SPOTLIGHT_HEIGHT_LOGICAL * scale).round() as i32;
+        let x = (work.position.x + (work.size.width as i32 - w) / 2).max(work.position.x);
+        let y = (work.position.y + (work.size.height as i32 - h) / 4).max(work.position.y);
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+
+    app.state::<AppState>()
+        .spotlight_dialog_open
+        .store(false, Ordering::Relaxed);
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_always_on_top(true);
+    let _ = win.set_focus();
+    let _ = app.emit_to("spotlight", OPEN_QUICK_SEARCH_EVENT, ());
+}
+
+pub fn toggle_spotlight_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("spotlight") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+            return;
+        }
+    }
+    show_and_position_spotlight(app);
 }
 
 pub fn reveal_main_window(app: &AppHandle) {
@@ -361,14 +394,9 @@ fn confirm_pending_move(
         let _ = save_history(&history);
     }
 
-    if let Ok(cfg) = state.config.lock() {
-        state
-            .search_index
-            .invalidate_containing_roots(Path::new(&cfg.watch_dir));
-    }
-    if was_custom {
-        state.search_index.invalidate_containing_roots(&dest_dir);
-    }
+    state
+        .search_index
+        .on_file_moved(Some(&source_path), &final_dest);
 
     emit_state_updated(&app);
 
@@ -461,11 +489,9 @@ fn undo_history_entry(
         let _ = save_history(&history);
     }
 
-    if let Ok(cfg) = state.config.lock() {
-        state
-            .search_index
-            .invalidate_containing_roots(Path::new(&cfg.watch_dir));
-    }
+    state
+        .search_index
+        .on_file_moved(Some(Path::new(&entry.dest_path)), &restored);
 
     emit_state_updated(&app);
     Ok(restored.to_string_lossy().to_string())
@@ -676,9 +702,11 @@ fn organize_all_now(
             history.truncate(config::MAX_HISTORY_ENTRIES);
             let _ = save_history(&history);
         }
-        state
-            .search_index
-            .invalidate_containing_roots(Path::new(&cfg.watch_dir));
+        for e in &entries {
+            state
+                .search_index
+                .on_file_moved(Some(Path::new(&e.source_path)), Path::new(&e.dest_path));
+        }
     }
 
     emit_state_updated(&app);
@@ -928,6 +956,27 @@ fn hide_popup(app: AppHandle) {
 }
 
 #[tauri::command]
+fn hide_spotlight(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("spotlight") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn set_spotlight_dialog_open(state: State<AppState>, open: bool) {
+    state.spotlight_dialog_open.store(open, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn open_main_rules(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("spotlight") {
+        let _ = win.hide();
+    }
+    reveal_main_window(&app);
+    let _ = app.emit(FOCUS_RULES_EVENT, ());
+}
+
+#[tauri::command]
 fn show_main_window(app: AppHandle) {
     reveal_main_window(&app);
 }
@@ -951,6 +1000,7 @@ pub fn run() {
         downloader: Arc::new(DownloadManager::new()),
         search_index: Arc::new(search::SearchIndexCache::new()),
         preview_server: preview::start_preview_server(),
+        spotlight_dialog_open: AtomicBool::new(false),
     };
 
     tauri::Builder::default()
@@ -965,8 +1015,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        reveal_main_window(app);
-                        let _ = app.emit(OPEN_QUICK_SEARCH_EVENT, ());
+                        toggle_spotlight_window(app);
                     }
                 })
                 .build(),
@@ -988,6 +1037,13 @@ pub fn run() {
             // Build system tray menu
             let open_item =
                 MenuItem::with_id(&handle, "open", "Abrir Archiva", true, None::<&str>)?;
+            let spotlight_item = MenuItem::with_id(
+                &handle,
+                "spotlight",
+                "Buscar en el PC (Ctrl+Shift+A)",
+                true,
+                None::<&str>,
+            )?;
             let toggle_item = MenuItem::with_id(
                 &handle,
                 "toggle",
@@ -1016,6 +1072,7 @@ pub fn run() {
                 &handle,
                 &[
                     &open_item,
+                    &spotlight_item,
                     &toggle_item,
                     &silent_item,
                     &organize_item,
@@ -1034,6 +1091,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => reveal_main_window(app),
+                    "spotlight" => show_and_position_spotlight(app),
                     "toggle" => {
                         let state = app.state::<AppState>();
                         let next = state
@@ -1067,6 +1125,12 @@ pub fn run() {
                                         }
                                         history.truncate(config::MAX_HISTORY_ENTRIES);
                                         let _ = save_history(&history);
+                                    }
+                                    for e in &entries {
+                                        state.search_index.on_file_moved(
+                                            Some(Path::new(&e.source_path)),
+                                            Path::new(&e.dest_path),
+                                        );
                                     }
                                 }
                             }
@@ -1109,6 +1173,15 @@ pub fn run() {
             let _ = native_host::register_native_messaging_host();
             bridge::start_bridge_server(handle.clone());
 
+            // Hydrate persisted search index and warm up drives in the background
+            {
+                let state = handle.state::<AppState>();
+                state.search_index.load_from_disk_background();
+                state
+                    .search_index
+                    .warmup_drives_background(std::time::Duration::from_secs(3));
+            }
+
             // Hide main window if launched with --minimized (autostart)
             let launched_minimized = std::env::args().any(|a| a == "--minimized");
             if launched_minimized {
@@ -1119,8 +1192,8 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if window.label() == "main" {
+        .on_window_event(|window, event| match window.label() {
+            "main" => {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let minimize = window
                         .app_handle()
@@ -1135,6 +1208,24 @@ pub fn run() {
                     }
                 }
             }
+            "spotlight" => match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                WindowEvent::Focused(false) => {
+                    let dialog_open = window
+                        .app_handle()
+                        .state::<AppState>()
+                        .spotlight_dialog_open
+                        .load(Ordering::Relaxed);
+                    if !dialog_open {
+                        let _ = window.hide();
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
@@ -1166,6 +1257,9 @@ pub fn run() {
             open_folder,
             reveal_file,
             hide_popup,
+            hide_spotlight,
+            set_spotlight_dialog_open,
+            open_main_rules,
             show_main_window,
             open_downloads_view,
         ])

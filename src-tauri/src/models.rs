@@ -232,6 +232,8 @@ pub struct FastSearchResponse {
     pub max_entries_limit: usize,
     pub elapsed_ms: u64,
     pub from_cache: bool,
+    #[serde(default)]
+    pub refreshing_in_background: bool,
     pub truncated_index: bool,
     pub searched_roots: Vec<String>,
 }
