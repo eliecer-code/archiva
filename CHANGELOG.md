@@ -3,6 +3,21 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
+## [0.3.1] - 2026-12-31
+
+### Añadido
+- **Selector directo de discos de Windows:** `Buscador` y la paleta rápida (`Ctrl+K` / `Ctrl+Shift+A`) detectan automáticamente tus discos (`Disco C:`, `Disco D: (HDD)`, unidades USB y de red) para buscar en todas sus carpetas con un solo clic.
+- **Progreso de indexación en vivo:** al leer un disco completo por primera vez, Archiva muestra en tiempo real cuántos elementos y carpetas se han escaneado y la carpeta actual en curso.
+
+### Mejorado
+- **Búsqueda de disco completo en Rust a máxima velocidad:** límite ampliado de `200.000` a `1.500.000` elementos por raíz, profundidad de `16` a `32` niveles, caché en memoria de `10` minutos con expulsión LRU y escaneo paralelo de consultas grandes (`> 25.000` entradas) con selección parcial $O(N)$.
+- **Menor consumo de RAM y cero escaneos duplicados:** tabla compacta de directorios (`dir_id: u32`) con reconstrucción de ruta solo para los resultados visibles, eliminación de llamadas `stat` redundantes por archivo y deduplicación *single-flight* entre consultas concurrentes.
+- **Ranking y resaltado más precisos:** prioriza coincidencias exactas y de nombre+carpeta, admite separadores `/` y `\` (ej. `sena/contrato`) y resalta los términos encontrados tanto en el nombre como en la carpeta.
+
+### Corregido
+- **Carpetas visibles de Windows y OneDrive:** ya no se omiten carpetas marcadas con atributo `SYSTEM` ni carpetas en la nube; se filtran únicamente archivos/carpetas ocultos y enlaces simbólicos/junctions para evitar bucles infinitos.
+- **Raíces de disco Windows (`D:\`) y opción *Ocultos*:** preserva correctamente la barra final `\` de las unidades en toda la aplicación, invalida la caché del disco padre al mover/descargar archivos dentro de una subcarpeta y permite encontrar archivos `.env` / carpetas `.ocultas` cuando *Ocultos* está activo.
+
 ## [0.3.0] - 2026-12-30
 
 ### Añadido
