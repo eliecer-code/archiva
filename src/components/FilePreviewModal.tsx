@@ -329,7 +329,7 @@ export function FilePreviewModal({
               onClick={() => void handleOpenCurrent()}
               title={isDir ? "Abrir carpeta (Enter)" : "Abrir archivo (Enter)"}
             >
-              <ExternalLink size={12} strokeWidth={1.9} />
+              <ExternalLink size={12} strokeWidth={1.9} className="mi-external" />
               <span>Abrir</span>
             </button>
             <button
@@ -339,7 +339,7 @@ export function FilePreviewModal({
               title="Mostrar en el Explorador (Shift+Enter)"
               aria-label="Mostrar en el Explorador"
             >
-              <FolderOpen size={15} strokeWidth={1.85} />
+              <FolderOpen size={15} strokeWidth={1.85} className="mi-folder" />
             </button>
             <button
               type="button"
@@ -351,7 +351,7 @@ export function FilePreviewModal({
               {copiedPath ? (
                 <Check size={15} strokeWidth={2} />
               ) : (
-                <Copy size={15} strokeWidth={1.85} />
+                <Copy size={15} strokeWidth={1.85} className="mi-copy" />
               )}
             </button>
             <button
@@ -429,7 +429,7 @@ export function FilePreviewModal({
                     className="btn btn-secondary btn-sm"
                     onClick={() => void handleOpenCurrent()}
                   >
-                    <ExternalLink size={12} strokeWidth={1.85} />
+                    <ExternalLink size={12} strokeWidth={1.85} className="mi-external" />
                     Abrir en Windows
                   </button>
                 </div>
@@ -474,7 +474,11 @@ export function FilePreviewModal({
                   className="btn btn-quiet btn-sm"
                   onClick={() => void handleCopyText()}
                 >
-                  {copiedText ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.8} />}
+                  {copiedText ? (
+                    <Check size={12} strokeWidth={2} />
+                  ) : (
+                    <Copy size={12} strokeWidth={1.8} className="mi-copy" />
+                  )}
                   <span>{copiedText ? "Copiado" : "Copiar texto"}</span>
                 </button>
               </div>
@@ -538,7 +542,11 @@ export function FilePreviewModal({
                   className="btn btn-quiet btn-sm"
                   onClick={() => void handleCopyText()}
                 >
-                  {copiedText ? <Check size={12} strokeWidth={2} /> : <Copy size={12} strokeWidth={1.8} />}
+                  {copiedText ? (
+                    <Check size={12} strokeWidth={2} />
+                  ) : (
+                    <Copy size={12} strokeWidth={1.8} className="mi-copy" />
+                  )}
                   <span>{copiedText ? "Copiado" : "Copiar texto"}</span>
                 </button>
               </div>
@@ -695,7 +703,7 @@ export function FilePreviewModal({
                   className="btn btn-primary"
                   onClick={() => void handleOpenCurrent()}
                 >
-                  <ExternalLink size={14} strokeWidth={1.9} />
+                  <ExternalLink size={14} strokeWidth={1.9} className="mi-external" />
                   Abrir con aplicación predeterminada
                 </button>
               </div>

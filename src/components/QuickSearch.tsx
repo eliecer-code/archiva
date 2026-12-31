@@ -606,7 +606,7 @@ export function QuickSearch({
                     title="Vista previa rápida (Ctrl+Espacio)"
                     aria-label="Vista previa rápida"
                   >
-                    <Eye size={12} strokeWidth={1.85} />
+                    <Eye size={12} strokeWidth={1.85} className="mi-eye" />
                   </button>
                   <button
                     type="button"
@@ -617,7 +617,7 @@ export function QuickSearch({
                     }}
                     title={item.file.is_dir ? "Abrir carpeta" : "Abrir archivo"}
                   >
-                    <ExternalLink size={12} strokeWidth={1.85} />
+                    <ExternalLink size={12} strokeWidth={1.85} className="mi-external" />
                     <span>Abrir</span>
                   </button>
                   <button
@@ -629,7 +629,7 @@ export function QuickSearch({
                     }}
                     title="Mostrar en carpeta"
                   >
-                    <FolderOpen size={12} strokeWidth={1.85} />
+                    <FolderOpen size={12} strokeWidth={1.85} className="mi-folder" />
                   </button>
                   <button
                     type="button"
@@ -643,7 +643,7 @@ export function QuickSearch({
                     {isCopied ? (
                       <Check size={12} strokeWidth={2} />
                     ) : (
-                      <Copy size={12} strokeWidth={1.75} />
+                      <Copy size={12} strokeWidth={1.75} className="mi-copy" />
                     )}
                   </button>
                 </div>
@@ -685,7 +685,7 @@ export function QuickSearch({
                     title="Vista previa rápida (Ctrl+Espacio)"
                     aria-label="Vista previa rápida"
                   >
-                    <Eye size={12} strokeWidth={1.85} />
+                    <Eye size={12} strokeWidth={1.85} className="mi-eye" />
                   </button>
                   <button
                     type="button"
@@ -703,7 +703,7 @@ export function QuickSearch({
                       </>
                     ) : (
                       <>
-                        <Copy size={12} strokeWidth={1.75} />
+                        <Copy size={12} strokeWidth={1.75} className="mi-copy" />
                         <span>Copiar</span>
                       </>
                     )}
@@ -850,7 +850,7 @@ export function QuickSearch({
             <RefreshCw
               size={13}
               strokeWidth={1.85}
-              className={searchingDisk ? "sv-spin" : undefined}
+              className={searchingDisk ? "sv-spin mi-refresh" : "mi-refresh"}
             />
           </button>
         </div>
@@ -967,7 +967,7 @@ export function QuickSearch({
             onClick={() => void handlePickAdHocFolder()}
             title="Elegir una carpeta específica para buscar"
           >
-            <FolderPlus size={12} strokeWidth={1.85} aria-hidden="true" />
+            <FolderPlus size={12} strokeWidth={1.85} className="mi-folder" aria-hidden="true" />
             <span>Carpeta…</span>
           </button>
         </div>

@@ -12,16 +12,13 @@ import {
   Eye,
   FolderCog,
   FolderOpen,
-  FolderSync,
   Inbox,
-  Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Settings,
   ShieldCheck,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -611,7 +608,21 @@ export function MainWindow() {
       <aside className="rail" aria-label="Navegación principal">
         <div className="rail-brand">
           <div className="brand-mark" aria-hidden="true">
-            <FolderSync size={17} strokeWidth={1.9} />
+            <svg
+              className="brand-svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.85"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M3 8.2V6.5a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2V17.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+              <path d="M12 10.2v5.3" />
+              <path d="m9.6 13.3 2.4 2.4 2.4-2.4" />
+            </svg>
           </div>
           <div className="brand-text">
             <span className="brand-name">Archiva</span>
@@ -644,9 +655,9 @@ export function MainWindow() {
           title="Archivar automáticamente sin mostrar el aviso flotante"
         >
           {config?.silent_mode ? (
-            <BellOff size={13} strokeWidth={1.9} aria-hidden="true" />
+            <BellOff size={13} strokeWidth={1.9} className="mi-bell" aria-hidden="true" />
           ) : (
-            <Bell size={13} strokeWidth={1.9} aria-hidden="true" />
+            <Bell size={13} strokeWidth={1.9} className="mi-bell" aria-hidden="true" />
           )}
           <span>{config?.silent_mode ? "Modo silencioso activo" : "Modo silencioso"}</span>
         </button>
@@ -659,7 +670,7 @@ export function MainWindow() {
             onClick={() => setActiveTab("activity")}
           >
             <span className="nav-item-left">
-              <Activity size={16} strokeWidth={1.85} />
+              <Activity size={16} strokeWidth={1.85} className="mi-activity" />
               <span>Actividad</span>
             </span>
             <span className="nav-count">{stats.total_organized}</span>
@@ -672,7 +683,7 @@ export function MainWindow() {
             onClick={() => setActiveTab("search")}
           >
             <span className="nav-item-left">
-              <Search size={16} strokeWidth={1.85} />
+              <Search size={16} strokeWidth={1.85} className="mi-search" />
               <span>Buscador</span>
             </span>
             {(config?.search_roots.length ?? 0) > 0 && (
@@ -687,7 +698,7 @@ export function MainWindow() {
             onClick={() => setActiveTab("downloads")}
           >
             <span className="nav-item-left">
-              <Download size={16} strokeWidth={1.85} />
+              <Download size={16} strokeWidth={1.85} className="mi-download" />
               <span>Descargas</span>
             </span>
             {activeDownloadsCount > 0 && (
@@ -702,7 +713,7 @@ export function MainWindow() {
             onClick={() => setActiveTab("rules")}
           >
             <span className="nav-item-left">
-              <FolderCog size={16} strokeWidth={1.85} />
+              <FolderCog size={16} strokeWidth={1.85} className="mi-folder" />
               <span>Reglas por tipo</span>
             </span>
             <span className="nav-count">{config?.rules.length ?? 0}</span>
@@ -715,7 +726,7 @@ export function MainWindow() {
             onClick={() => setActiveTab("settings")}
           >
             <span className="nav-item-left">
-              <Settings size={16} strokeWidth={1.85} />
+              <Settings size={16} strokeWidth={1.85} className="mi-gear" />
               <span>Preferencias</span>
             </span>
           </button>
@@ -728,7 +739,6 @@ export function MainWindow() {
             onClick={handleOrganizeNow}
             disabled={busyOrganize || !config}
           >
-            <Sparkles size={14} strokeWidth={1.85} />
             <span>{busyOrganize ? "Organizando…" : "Organizar ahora"}</span>
           </button>
 
@@ -737,7 +747,6 @@ export function MainWindow() {
             className="rail-btn rail-btn-ghost"
             onClick={handleTestPopup}
           >
-            <Bell size={14} strokeWidth={1.85} />
             <span>Probar aviso</span>
           </button>
 
@@ -776,7 +785,7 @@ export function MainWindow() {
               onClick={() => setQuickSearchOpen(true)}
               title="Búsqueda rápida (Ctrl+K o Ctrl+Shift+A)"
             >
-              <Search size={14} strokeWidth={1.85} />
+              <Search size={14} strokeWidth={1.85} className="mi-search" />
               <span>Buscar</span>
               <span className="kbd">Ctrl+K</span>
             </button>
@@ -787,7 +796,7 @@ export function MainWindow() {
                 onClick={handleOpenWatchDir}
                 disabled={!config}
               >
-                <FolderOpen size={14} strokeWidth={1.85} />
+                <FolderOpen size={14} strokeWidth={1.85} className="mi-folder" />
                 Abrir Descargas
               </button>
             )}
@@ -954,7 +963,7 @@ export function MainWindow() {
                                 title="Vista previa rápida"
                                 aria-label="Vista previa rápida"
                               >
-                                <Eye size={13} strokeWidth={1.85} />
+                                <Eye size={13} strokeWidth={1.85} className="mi-eye" />
                               </button>
                               <button
                                 type="button"
@@ -962,7 +971,7 @@ export function MainWindow() {
                                 onClick={() => void handleRevealDiskFile(hit.full_path)}
                                 title="Mostrar en el Explorador"
                               >
-                                <FolderOpen size={13} strokeWidth={1.85} />
+                                <FolderOpen size={13} strokeWidth={1.85} className="mi-folder" />
                                 Carpeta
                               </button>
                               <button
@@ -971,7 +980,7 @@ export function MainWindow() {
                                 onClick={() => void handleOpenDiskFile(hit.full_path)}
                                 title="Abrir archivo"
                               >
-                                <ExternalLink size={12} strokeWidth={1.9} />
+                                <ExternalLink size={12} strokeWidth={1.9} className="mi-external" />
                                 Abrir
                               </button>
                             </div>
@@ -1010,7 +1019,6 @@ export function MainWindow() {
                             className="btn btn-primary"
                             onClick={handleTestPopup}
                           >
-                            <Play size={13} strokeWidth={2} />
                             Probar aviso
                           </button>
                           <button
@@ -1065,7 +1073,7 @@ export function MainWindow() {
                               title="Vista previa rápida"
                               aria-label="Vista previa rápida"
                             >
-                              <Eye size={13} strokeWidth={1.85} />
+                              <Eye size={13} strokeWidth={1.85} className="mi-eye" />
                             </button>
                             <button
                               type="button"
@@ -1073,7 +1081,7 @@ export function MainWindow() {
                               onClick={() => handleReveal(entry)}
                               title="Mostrar en el Explorador"
                             >
-                              <FolderOpen size={13} strokeWidth={1.85} />
+                              <FolderOpen size={13} strokeWidth={1.85} className="mi-folder" />
                               Abrir
                             </button>
                             {entry.undone ? (
@@ -1085,7 +1093,7 @@ export function MainWindow() {
                                 onClick={() => handleUndo(entry)}
                                 title="Devolver archivo a su origen"
                               >
-                                <RotateCcw size={12} strokeWidth={1.9} />
+                                <RotateCcw size={12} strokeWidth={1.9} className="mi-undo" />
                                 Deshacer
                               </button>
                             )}
