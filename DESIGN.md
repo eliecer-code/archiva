@@ -1,11 +1,11 @@
 # Design System — Archiva
 
-**Direction:** Señalización Nórdica (Operate mode, `seed:2e99b07001b9a144`)  
+**Direction:** Señalización Nórdica — Frosted Baltic Glass (Operate mode, `seed:2e99b07001b9a144`)  
 **Surface:** Desktop Windows (Tauri v2 / WebView2) — `MainWindow` (960 × 660) + floating `PopupCard` (424 × 264)
 
 ## 1. Visual World & Palette
 
-A calm, high-legibility Nordic wayfinding system that pairs a committed Deep Baltic Navy navigation rail with a cool birch workspace and restrained semantic accents. Category colors are quarantined inside compact micro-badges and dots—never tinting full rows or containers.
+A calm, high-legibility Nordic wayfinding system that pairs a smoked Baltic Navy glass navigation rail with a cool birch atmospheric backdrop and frosted crystal workspace surfaces. Category colors remain quarantined inside compact micro-badges and dots—never tinting full rows or containers.
 
 | Role | Token | Value | Usage |
 | :--- | :--- | :--- | :--- |
@@ -28,6 +28,13 @@ A calm, high-legibility Nordic wayfinding system that pairs a committed Deep Bal
 
 ### Quarantined Category Tokens
 `--cat-pdf` `#C43C2C` · `--cat-image` `#0E7490` · `--cat-word` `#1D4ED8` · `--cat-sheet` `#15803D` · `--cat-slides` `#C2410C` · `--cat-text` `#475569` · `--cat-video` `#4338CA` · `--cat-audio` `#0F766E` · `--cat-installer` `#334155` · `--cat-archive` `#B45309` · `--cat-system` `#3F3F46` · `--cat-other` `#64748B`.
+
+### Frosted Baltic Glass Tokens
+Layered translucency tuned for Operate-mode clarity and WCAG AA contrast over subtle birch/glacier radial ambient lighting on `.workspace`:
+- **Surfaces:** `--glass-surface` `rgba(255,255,255,0.74)` (panels, KPI strip) · `--glass-surface-strong` `rgba(255,255,255,0.86)` (floating overlays & secondary buttons) · `--glass-surface-hover` `rgba(255,255,255,0.92)` (fine-pointer row hover) · `--glass-head` `rgba(248,250,253,0.72)` (panel headers, modal footers, composers).
+- **Edges & depth:** `--glass-border` `rgba(255,255,255,0.82)` · `--glass-ring` `rgba(186,200,218,0.56)` · `--glass-specular` `inset 0 1px 0 rgba(255,255,255,0.92)` · `--glass-shadow` soft Baltic-tinted drop shadow.
+- **Blur:** `--glass-blur` `blur(14px) saturate(155%)` on topbar and main surfaces · `--glass-blur-heavy` `blur(20px) saturate(168%)` on `.popup-card`, `.qs-dialog`, `.pv-dialog`, `.modal-card` (individual list rows omit `backdrop-filter` for WebView2 performance; modal/palette backdrops use `blur(6px)`).
+- **Smoked rail:** `--rail-glass` vertical dark navy gradient · `--rail-glass-pill` / `--rail-glass-pill-hover` / `--rail-glass-border` for translucent capsules (`status-pill`, `rail-silent-btn`, active `nav-item` with a 2 px GPU `scaleY` `#93c5fd` indicator, and `rail-btn-ghost`).
 
 ## 2. Typography
 
@@ -58,9 +65,17 @@ A calm, high-legibility Nordic wayfinding system that pairs a committed Deep Bal
 - Icons drawn consistently from `lucide-react` (`strokeWidth` 1.75–2.0); zero emoji or Unicode icon substitutes.
 - Depth uses soft offset shadows only on the floating `PopupCard` (`0 18px 40px -12px rgba(15, 29, 46, 0.28)`); main workspace relies on 1 px hairlines rather than nested boxes.
 
-## 6. v0.2.0 Additions
+## 6. v0.2.0–v0.4.x Evolution
 
 - **Downloads Accelerator View (`DownloadsView`):** URL bar, segment selector (`4x`–`16x`), custom destination pill, GPU-only `scaleX` progress bars (`.dl-progress-fill` keyed by `data-status`), and `tabular-nums` telemetry rows (`bytes`, `%`, `MB/s`, `ETA`, active connections).
 - **Instant Quick Search (`QuickSearch`):** Zero entrance/exit animation on `Ctrl+K` / `Ctrl+Shift+A` (Emil Design Engineering keyboard rule), unified lookup across history, downloads, and rules.
 - **Enhanced `PopupCard` (`440 × 332`):** Inline rename input pausing the countdown, `40×40` image thumbnail preview, origin-domain chip, amber `BLAKE3` duplicate alert banner, up to 3 recent custom-folder quick chips, and optional `Extraer ZIP` action.
 - **Smart Rule Composer & Silent Mode:** Inline optional fields for domains, keywords, and `AAAA-MM` monthly subfolders with color-coded micro-chips; rail toggle for `Modo silencioso`.
+- **Background-Free Geometric Brand Mark:** `.brand-mark` removes the boxed gradient tile and border so the crisp `#93c5fd` `.brand-svg` mark sits directly on the smoked rail with a subtle fine-pointer hover lift (`translateY(-1px) scale(1.06)`, `#bfdbfe`).
+- **Icon-Free Primary Rail Actions:** `Organizar ahora` and `Probar aviso` omit redundant icons for calmer, typographic clarity inside the rail footer, paired with subtle top specular highlights and a `-0.5px` fine-pointer hover lift.
+- **Semantic Icon Microanimations (`.mi-*`):** GPU-only `transform` (plus `color` on `.mi-eye`) transitions (`180ms var(--ease-out)`, gated to `@media (hover: hover) and (pointer: fine)` and disabled under `prefers-reduced-motion: reduce`):
+  - `.mi-activity` `scale(1.09)` · `.mi-search` `scale(1.08) rotate(-8deg)` · `.mi-download` `translateY(1.5px)` · `.mi-folder` `scale(1.07) translateY(-0.5px)`
+  - `.mi-gear` `rotate(45deg)` · `.mi-bell` `rotate(-10deg)` · `.mi-eye` `scale(1.13)` (`--primary`) · `.mi-external` `translate(1.5px, -1.5px)`
+  - `.mi-undo` `rotate(-30deg)` · `.mi-refresh:not(.sv-spin)` `rotate(65deg)` · `.mi-copy` `scale(1.08) translateY(-0.5px)` · `.mi-pin` `rotate(-14deg) scale(1.06)`
+  - `.mi-route-arrow` `translateX(2.5px)` on `.activity-row:hover` / `.route-track:hover`
+- **Row Microinteractions:** `.activity-row:hover` and `.sv-row:hover` apply a subtle `1px` inset leading bar (`rgba(27, 77, 122, 0.45)`), lift to `--glass-surface-hover`, and gently scale `.cat-badge` (`1.06`) / `.cat-badge-icon` (`1.04`). The `.activity-row` route column widens to `minmax(220px, 1.5fr)` so destination pills breathe cleanly.

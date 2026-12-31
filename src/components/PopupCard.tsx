@@ -528,13 +528,13 @@ export function PopupCard() {
                         className="btn btn-primary"
                         onClick={handleOpenDoneFolder}
                       >
-                        <FolderOpen size={14} strokeWidth={1.85} />
+                        <FolderOpen size={14} strokeWidth={1.85} className="mi-folder" />
                         Abrir carpeta
                       </button>
                     )}
                     {!done.isPreview && done.historyId && (
                       <button type="button" className="btn btn-secondary" onClick={handleUndoDone}>
-                        <RotateCcw size={14} strokeWidth={1.85} />
+                        <RotateCcw size={14} strokeWidth={1.85} className="mi-undo" />
                         Deshacer
                       </button>
                     )}
@@ -648,7 +648,7 @@ export function PopupCard() {
               {currentItem.duplicate_of && (
                 <div className="popup-dup-banner" role="status">
                   <span className="popup-dup-text">
-                    <Copy size={13} strokeWidth={2} aria-hidden="true" />
+                    <Copy size={13} strokeWidth={2} className="mi-copy" aria-hidden="true" />
                     Ya existe una copia idéntica en el destino
                   </span>
                   <button

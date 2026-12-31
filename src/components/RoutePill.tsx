@@ -20,7 +20,7 @@ export function RoutePill({
         <span className="route-line" aria-hidden="true">
           <span className="route-node" />
           <span className="route-dash" />
-          <ArrowRight size={11} strokeWidth={2} />
+          <ArrowRight size={11} strokeWidth={2} className="mi-route-arrow" />
         </span>
         <span className="route-dest">{destination}</span>
       </div>

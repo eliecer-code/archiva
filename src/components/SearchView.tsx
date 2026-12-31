@@ -480,7 +480,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
           </div>
 
           <button type="button" className="btn btn-secondary" onClick={handlePickFolder}>
-            <FolderOpen size={14} strokeWidth={1.85} />
+            <FolderOpen size={14} strokeWidth={1.85} className="mi-folder" />
             Carpeta o disco…
           </button>
 
@@ -492,7 +492,11 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
             title="Reindexar ahora"
             aria-label="Reindexar ahora"
           >
-            <RefreshCw size={15} strokeWidth={1.85} className={loading ? "sv-spin" : undefined} />
+            <RefreshCw
+              size={15}
+              strokeWidth={1.85}
+              className={loading ? "sv-spin mi-refresh" : "mi-refresh"}
+            />
           </button>
         </div>
 
@@ -600,7 +604,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
                 onClick={() => void handlePinCustomRoot()}
                 title="Fijar esta carpeta para futuras búsquedas"
               >
-                <Pin size={11} strokeWidth={2} />
+                <Pin size={11} strokeWidth={2} className="mi-pin" />
                 <span>Fijar</span>
               </button>
             </div>
@@ -764,7 +768,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
                       title="Vista previa rápida (Ctrl+Espacio)"
                       aria-label="Vista previa rápida"
                     >
-                      <Eye size={14} strokeWidth={1.85} />
+                      <Eye size={14} strokeWidth={1.85} className="mi-eye" />
                     </button>
                     <button
                       type="button"
@@ -772,7 +776,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
                       onClick={() => void handleOpenHit(hit)}
                       title={hit.is_dir ? "Abrir carpeta (Enter)" : "Abrir archivo (Enter)"}
                     >
-                      <ExternalLink size={12} strokeWidth={1.85} />
+                      <ExternalLink size={12} strokeWidth={1.85} className="mi-external" />
                       <span>Abrir</span>
                     </button>
                     <button
@@ -782,7 +786,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
                       title="Mostrar en el Explorador (Shift+Enter)"
                       aria-label="Mostrar en el Explorador"
                     >
-                      <FolderOpen size={14} strokeWidth={1.8} />
+                      <FolderOpen size={14} strokeWidth={1.8} className="mi-folder" />
                     </button>
                     <button
                       type="button"
@@ -794,7 +798,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
                       {isCopied ? (
                         <Check size={14} strokeWidth={2} />
                       ) : (
-                        <Copy size={14} strokeWidth={1.8} />
+                        <Copy size={14} strokeWidth={1.8} className="mi-copy" />
                       )}
                     </button>
                   </div>
