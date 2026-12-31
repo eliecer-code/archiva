@@ -3197,3 +3197,53 @@
     animation: none;
   }
 }
+
+/* Full-drive search additions (v0.3.1) */
+.sv-scope-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-strong);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.sv-drive-chip,
+.qs-drive-pill {
+  border-color: #c5d6e6;
+}
+
+.sv-progress-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid #c9dcef;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 0.8rem;
+}
+
+.sv-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sv-progress-folder {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-mark-folder {
+  background: rgba(253, 230, 138, 0.55);
+  color: var(--ink);
+  border-radius: 2px;
+  padding: 0 1px;
+}

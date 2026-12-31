@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   Check,
@@ -7,18 +8,27 @@ import {
   ExternalLink,
   Folder,
   FolderOpen,
+  HardDrive,
   Pin,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
-import { baseFolderName, formatBytes, formatTime, isTauriRuntime } from "../lib/format";
+import {
+  baseFolderName,
+  formatBytes,
+  formatTime,
+  isTauriRuntime,
+  normalizePathKey,
+} from "../lib/format";
 import type {
   AppConfig,
   FastSearchHit,
   FastSearchResponse,
+  SearchIndexProgress,
   SearchKindFilter,
   SearchSortBy,
+  SystemDriveInfo,
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
 
@@ -42,34 +52,30 @@ const KIND_OPTIONS: Array<{ value: SearchKindFilter; label: string }> = [
 
 const NUMBER_FMT = new Intl.NumberFormat("es");
 
-function normalizePathKey(p: string): string {
-  return p.trim().replace(/[\\/]+$/, "").toLowerCase();
-}
-
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function renderHighlightedName(name: string, query: string) {
+function renderHighlightedText(text: string, query: string, markClass = "sv-mark") {
   const tokens = Array.from(
     new Set(
       query
         .trim()
-        .split(/\s+/)
+        .split(/[\s/\\]+/)
         .map((t) => t.trim())
         .filter((t) => t.length >= 2)
     )
   );
-  if (tokens.length === 0) return name;
+  if (tokens.length === 0) return text;
 
   const pattern = new RegExp(`(${tokens.map(escapeRegex).join("|")})`, "ig");
-  const parts = name.split(pattern);
-  if (parts.length <= 1) return name;
+  const parts = text.split(pattern);
+  if (parts.length <= 1) return text;
 
   const tokenSet = new Set(tokens.map((t) => t.toLowerCase()));
   return parts.map((part, idx) =>
     tokenSet.has(part.toLowerCase()) ? (
-      <mark key={idx} className="sv-mark">
+      <mark key={idx} className={markClass}>
         {part}
       </mark>
     ) : (
@@ -86,6 +92,9 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
   const [scopeMode, setScopeMode] = useState<ScopeMode>("watch");
   const [activeCustomRoot, setActiveCustomRoot] = useState<string | null>(null);
 
+  const [drives, setDrives] = useState<SystemDriveInfo[]>([]);
+  const [indexProgress, setIndexProgress] = useState<SearchIndexProgress | null>(null);
+
   const [response, setResponse] = useState<FastSearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -95,6 +104,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const reqIdRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
+  const targetRootKeysRef = useRef<Set<string>>(new Set());
 
   const watchDir = config?.watch_dir ?? "";
   const searchRoots = config?.search_roots ?? [];
@@ -120,25 +130,71 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
     return watchDir ? [watchDir] : [];
   }, [scopeMode, activeCustomRoot, watchDir, searchRoots]);
 
+  useEffect(() => {
+    targetRootKeysRef.current = new Set(targetRoots.map(normalizePathKey));
+  }, [targetRoots]);
+
+  const driveKeySet = useMemo(
+    () => new Set(drives.map((d) => normalizePathKey(d.path))),
+    [drives]
+  );
+
+  const visiblePinnedRoots = useMemo(() => {
+    const watchKey = watchDir ? normalizePathKey(watchDir) : "";
+    return searchRoots.filter((r) => {
+      const key = normalizePathKey(r);
+      return key !== watchKey && !driveKeySet.has(key);
+    });
+  }, [searchRoots, watchDir, driveKeySet]);
+
   const isMultiRoot = targetRoots.length > 1;
 
-  const isCustomRootSaved = useMemo(() => {
+  const isCustomRootKnown = useMemo(() => {
     if (!activeCustomRoot) return true;
     const key = normalizePathKey(activeCustomRoot);
     if (watchDir && normalizePathKey(watchDir) === key) return true;
+    if (driveKeySet.has(key)) return true;
     return searchRoots.some((r) => normalizePathKey(r) === key);
-  }, [activeCustomRoot, watchDir, searchRoots]);
+  }, [activeCustomRoot, watchDir, driveKeySet, searchRoots]);
+
+  // Fetch Windows drives and subscribe to live indexing progress
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+
+    invoke<SystemDriveInfo[]>("list_system_drives")
+      .then((list) => setDrives(list))
+      .catch(() => setDrives([]));
+
+    let unlisten: (() => void) | undefined;
+    listen<SearchIndexProgress>("archiva:search-index-progress", (event) => {
+      const payload = event.payload;
+      const key = normalizePathKey(payload.root);
+      if (targetRootKeysRef.current.has(key)) {
+        setIndexProgress(payload.done ? null : payload);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   const runSearch = useCallback(
     (forceReindex: boolean) => {
       if (!isTauriRuntime() || targetRoots.length === 0) {
         setResponse(null);
         setLoading(false);
+        setIndexProgress(null);
         return;
       }
 
       const reqId = ++reqIdRef.current;
       setLoading(true);
+      if (forceReindex) {
+        setIndexProgress(null);
+      }
       invoke<FastSearchResponse>("fast_search_files", {
         roots: targetRoots,
         query,
@@ -153,11 +209,13 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
             setResponse(res);
             setActiveIndex(0);
             setLoading(false);
+            setIndexProgress(null);
           }
         })
         .catch((err) => {
           if (reqIdRef.current === reqId) {
             setLoading(false);
+            setIndexProgress(null);
             onNotice(
               "error",
               typeof err === "string" ? err : "No se pudo completar la búsqueda en la carpeta."
@@ -177,6 +235,11 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
       }
     };
   }, []);
+
+  // Reset progress message when switching scope
+  useEffect(() => {
+    setIndexProgress(null);
+  }, [scopeMode, activeCustomRoot]);
 
   // Trigger search with minimal debounce for instant feel
   useEffect(() => {
@@ -202,7 +265,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "Elegir carpeta para buscar",
+      title: "Elegir carpeta o disco para buscar",
       defaultPath: activeCustomRoot || watchDir || undefined,
     });
     if (typeof selected !== "string" || !selected.trim()) return;
@@ -218,8 +281,14 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
     inputRef.current?.focus();
   };
 
+  const handleSelectDrive = (drivePath: string) => {
+    setActiveCustomRoot(drivePath);
+    setScopeMode("custom");
+    inputRef.current?.focus();
+  };
+
   const handlePinCustomRoot = async () => {
-    if (!activeCustomRoot || isCustomRootSaved) return;
+    if (!activeCustomRoot || isCustomRootKnown) return;
     const next = [activeCustomRoot, ...searchRoots];
     await onSaveSearchRoots(next);
     onNotice(
@@ -309,15 +378,29 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
     }
   };
 
-  const telemetryText = response
-    ? `${NUMBER_FMT.format(response.hits.length)} de ${NUMBER_FMT.format(response.total_indexed)} · ${response.elapsed_ms} ms · ${response.from_cache ? "en memoria" : "recién indexado"}`
-    : loading
-      ? "Indexando carpeta…"
-      : "Listo para buscar";
+  const telemetryText = (() => {
+    if (loading && indexProgress && !indexProgress.done) {
+      return `Leyendo ${indexProgress.root_label} · ${NUMBER_FMT.format(indexProgress.entries_indexed)} elementos en ${NUMBER_FMT.format(indexProgress.dirs_scanned)} carpetas…`;
+    }
+    if (response) {
+      const matchPart =
+        response.total_matches > response.hits.length
+          ? `${NUMBER_FMT.format(response.hits.length)}/${NUMBER_FMT.format(response.total_matches)}`
+          : NUMBER_FMT.format(response.hits.length);
+      const foldersPart =
+        response.folders_indexed && response.folders_indexed > 0
+          ? ` · ${NUMBER_FMT.format(response.folders_indexed)} carpetas`
+          : "";
+      return `${matchPart} de ${NUMBER_FMT.format(response.total_indexed)}${foldersPart} · ${response.elapsed_ms} ms · ${response.from_cache ? "en memoria" : "recién indexado"}`;
+    }
+    return loading ? "Indexando…" : "Listo para buscar";
+  })();
+
+  const maxEntriesLabel = NUMBER_FMT.format(response?.max_entries_limit ?? 1_500_000);
 
   return (
     <div className="sv-container" onKeyDown={handleKeyDown}>
-      <section className="surface-panel sv-controls-panel" aria-label="Búsqueda rápida en carpetas">
+      <section className="surface-panel sv-controls-panel" aria-label="Búsqueda rápida en carpetas y discos">
         <div className="sv-search-row">
           <div className="sv-input-wrap">
             <Search size={16} strokeWidth={1.85} className="sv-search-icon" aria-hidden="true" />
@@ -327,7 +410,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
               className="sv-input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Escribe el nombre, carpeta o extensión (ej. contrato .pdf)…"
+              placeholder="Escribe el nombre, carpeta o extensión (ej. sena contrato .pdf)…"
               aria-label="Buscar archivos y carpetas"
               autoComplete="off"
               spellCheck={false}
@@ -349,7 +432,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
 
           <button type="button" className="btn btn-secondary" onClick={handlePickFolder}>
             <FolderOpen size={14} strokeWidth={1.85} />
-            Elegir carpeta…
+            Carpeta o disco…
           </button>
 
           <button
@@ -357,14 +440,14 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
             className="icon-btn sv-reindex-btn"
             onClick={() => runSearch(true)}
             disabled={loading || targetRoots.length === 0}
-            title="Reindexar carpeta ahora"
-            aria-label="Reindexar carpeta ahora"
+            title="Reindexar ahora"
+            aria-label="Reindexar ahora"
           >
             <RefreshCw size={15} strokeWidth={1.85} className={loading ? "sv-spin" : undefined} />
           </button>
         </div>
 
-        <div className="sv-scope-bar" role="group" aria-label="Carpetas incluidas en la búsqueda">
+        <div className="sv-scope-bar" role="group" aria-label="Discos y carpetas incluidas en la búsqueda">
           <button
             type="button"
             className="sv-scope-chip"
@@ -376,7 +459,34 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
             <span>{baseFolderName(watchDir) || "Descargas"}</span>
           </button>
 
-          {searchRoots.map((root) => {
+          {drives.length > 0 && <span className="sv-scope-divider" aria-hidden="true" />}
+
+          {drives.map((drive) => {
+            const isActive =
+              scopeMode === "custom" &&
+              activeCustomRoot !== null &&
+              normalizePathKey(activeCustomRoot) === normalizePathKey(drive.path);
+            const usedBytes = Math.max(0, drive.total_bytes - drive.free_bytes);
+            const driveTitle =
+              drive.total_bytes > 0
+                ? `${drive.path} · ${formatBytes(usedBytes)} usados de ${formatBytes(drive.total_bytes)}`
+                : drive.path;
+            return (
+              <button
+                key={drive.path}
+                type="button"
+                className="sv-scope-chip sv-drive-chip"
+                data-active={isActive}
+                onClick={() => handleSelectDrive(drive.path)}
+                title={driveTitle}
+              >
+                <HardDrive size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>{drive.display_name}</span>
+              </button>
+            );
+          })}
+
+          {visiblePinnedRoots.map((root) => {
             const isActive =
               scopeMode === "custom" &&
               activeCustomRoot !== null &&
@@ -409,7 +519,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
             );
           })}
 
-          {activeCustomRoot && !isCustomRootSaved && (
+          {activeCustomRoot && !isCustomRootKnown && (
             <div className="sv-scope-chip-group sv-scope-chip-temp" data-active={scopeMode === "custom"}>
               <button
                 type="button"
@@ -490,10 +600,27 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
         </div>
       </section>
 
+      {loading && indexProgress && !indexProgress.done && (
+        <div className="sv-progress-banner" role="status" aria-live="polite">
+          <div className="sv-progress-top">
+            <span>
+              Escaneando <strong>{indexProgress.root_label}</strong> en paralelo…
+            </span>
+            <span className="sv-row-num">
+              {NUMBER_FMT.format(indexProgress.entries_indexed)} elementos ·{" "}
+              {NUMBER_FMT.format(indexProgress.dirs_scanned)} carpetas
+            </span>
+          </div>
+          <span className="sv-progress-folder" title={indexProgress.current_folder}>
+            {indexProgress.current_folder}
+          </span>
+        </div>
+      )}
+
       {response?.truncated_index && (
         <div className="sv-truncated-note" role="status">
-          Índice limitado a 200.000 elementos por carpeta para mantener el uso de memoria bajo.
-          Elige una subcarpeta más específica si no ves un archivo antiguo.
+          Índice limitado a {maxEntriesLabel} elementos por raíz para mantener el uso de memoria
+          bajo. Elige una subcarpeta más específica si no ves un archivo antiguo.
         </div>
       )}
 
@@ -505,15 +632,17 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
             </div>
             <p className="empty-title">
               {loading
-                ? "Indexando archivos en paralelo…"
+                ? indexProgress && !indexProgress.done
+                  ? `Leyendo ${indexProgress.root_label} (${NUMBER_FMT.format(indexProgress.entries_indexed)} elementos)…`
+                  : "Indexando archivos en paralelo…"
                 : query.trim()
                   ? `Sin coincidencias para “${query.trim()}”`
                   : "No hay elementos visibles con este filtro"}
             </p>
             <p className="empty-desc">
               {loading
-                ? "La primera lectura recorre la carpeta en varios hilos. Las siguientes búsquedas responden desde memoria."
-                : "Prueba con menos palabras, activa “Ocultos”, cambia el filtro de tipo o elige otra carpeta."}
+                ? "La primera lectura recorre todas las carpetas en varios hilos de Rust. Las siguientes búsquedas responden en milisegundos desde memoria."
+                : "Prueba con menos palabras, combina carpeta y nombre (ej. sena contrato), activa “Ocultos” o elige otro disco."}
             </p>
           </div>
         ) : (
@@ -548,11 +677,11 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
 
                   <div className="sv-row-copy">
                     <span className="sv-row-name" title={hit.full_path}>
-                      {renderHighlightedName(hit.file_name, query)}
+                      {renderHighlightedText(hit.file_name, query, "sv-mark")}
                     </span>
                     <span className="sv-row-meta">
                       <span className="sv-row-folder" title={hit.full_path}>
-                        {folderText}
+                        {renderHighlightedText(folderText, query, "sv-mark-folder")}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="sv-row-num">
