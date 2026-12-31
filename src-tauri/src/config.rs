@@ -230,12 +230,20 @@ pub fn save_history(entries: &[HistoryEntry]) -> anyhow::Result<()> {
 }
 
 pub fn record_recent_custom_dir(cfg: &mut AppConfig, dir: &str) {
-    let normalized = dir.trim().trim_end_matches(['\\', '/']).to_string();
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let normalized = crate::search::normalize_root_path(trimmed)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| trimmed.trim_end_matches(['\\', '/']).to_string());
     if normalized.is_empty() {
         return;
     }
-    let watch_norm = cfg.watch_dir.trim().trim_end_matches(['\\', '/']);
-    if normalized.eq_ignore_ascii_case(watch_norm) {
+    let watch_norm = crate::search::normalize_root_path(&cfg.watch_dir)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| cfg.watch_dir.trim().trim_end_matches(['\\', '/']).to_string());
+    if normalized.eq_ignore_ascii_case(&watch_norm) {
         return;
     }
     cfg.recent_custom_dirs

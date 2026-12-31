@@ -165,10 +165,31 @@ export interface FastSearchHit {
   is_dir: boolean;
 }
 
+export interface SystemDriveInfo {
+  path: string;
+  letter: string;
+  label: string;
+  display_name: string;
+  drive_type: string;
+  total_bytes: number;
+  free_bytes: number;
+}
+
+export interface SearchIndexProgress {
+  root: string;
+  root_label: string;
+  dirs_scanned: number;
+  entries_indexed: number;
+  current_folder: string;
+  done: boolean;
+}
+
 export interface FastSearchResponse {
   hits: FastSearchHit[];
   total_matches: number;
   total_indexed: number;
+  folders_indexed?: number;
+  max_entries_limit?: number;
   elapsed_ms: number;
   from_cache: boolean;
   truncated_index: boolean;

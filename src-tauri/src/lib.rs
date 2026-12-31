@@ -37,6 +37,7 @@ use watcher::WatcherService;
 pub const STATE_UPDATED_EVENT: &str = "archiva:state-updated";
 pub const DOWNLOADS_UPDATED_EVENT: &str = "archiva:downloads-updated";
 pub const OPEN_QUICK_SEARCH_EVENT: &str = "archiva:open-quick-search";
+pub const SEARCH_INDEX_PROGRESS_EVENT: &str = "archiva:search-index-progress";
 pub const POPUP_WIDTH_LOGICAL: f64 = 440.0;
 pub const POPUP_HEIGHT_LOGICAL: f64 = 332.0;
 pub const POPUP_MARGIN_LOGICAL: f64 = 16.0;
@@ -107,10 +108,12 @@ pub fn make_downloader_callbacks(app: AppHandle) -> (OnUpdateCallback, OnComplet
             let _ = save_history(&history);
         }
         if let Ok(cfg) = state.config.lock() {
-            state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
+            state
+                .search_index
+                .invalidate_containing_roots(Path::new(&cfg.watch_dir));
         }
         if let Some(parent) = done.final_path.parent() {
-            state.search_index.invalidate_root(parent);
+            state.search_index.invalidate_containing_roots(parent);
         }
         emit_state_updated(&app_done);
     });
@@ -357,10 +360,12 @@ fn confirm_pending_move(
     }
 
     if let Ok(cfg) = state.config.lock() {
-        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
+        state
+            .search_index
+            .invalidate_containing_roots(Path::new(&cfg.watch_dir));
     }
     if was_custom {
-        state.search_index.invalidate_root(&dest_dir);
+        state.search_index.invalidate_containing_roots(&dest_dir);
     }
 
     emit_state_updated(&app);
@@ -455,7 +460,9 @@ fn undo_history_entry(
     }
 
     if let Ok(cfg) = state.config.lock() {
-        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
+        state
+            .search_index
+            .invalidate_containing_roots(Path::new(&cfg.watch_dir));
     }
 
     emit_state_updated(&app);
@@ -667,7 +674,9 @@ fn organize_all_now(
             history.truncate(config::MAX_HISTORY_ENTRIES);
             let _ = save_history(&history);
         }
-        state.search_index.invalidate_root(Path::new(&cfg.watch_dir));
+        state
+            .search_index
+            .invalidate_containing_roots(Path::new(&cfg.watch_dir));
     }
 
     emit_state_updated(&app);
@@ -739,8 +748,14 @@ async fn search_organized_files(
 }
 
 #[tauri::command]
+fn list_system_drives() -> Vec<models::SystemDriveInfo> {
+    search::list_system_drives()
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn fast_search_files(
+    app: AppHandle,
     state: State<'_, AppState>,
     roots: Vec<String>,
     query: String,
@@ -758,16 +773,17 @@ async fn fast_search_files(
     let cache = Arc::clone(&state.search_index);
     let root_paths: Vec<PathBuf> = roots
         .into_iter()
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty())
-        .map(PathBuf::from)
+        .filter_map(|r| search::normalize_root_path(&r))
         .collect();
     let max_items = limit.unwrap_or(100).clamp(1, 300);
     let inc_hidden = include_hidden.unwrap_or(false);
     let reindex = force_reindex.unwrap_or(false);
 
     tokio::task::spawn_blocking(move || {
-        cache.search(
+        let on_progress = |progress: models::SearchIndexProgress| {
+            let _ = app.emit(SEARCH_INDEX_PROGRESS_EVENT, progress);
+        };
+        cache.search_with_progress(
             &root_paths,
             &cfg,
             &query,
@@ -776,6 +792,7 @@ async fn fast_search_files(
             inc_hidden,
             reindex,
             max_items,
+            Some(&on_progress),
         )
     })
     .await
@@ -1119,6 +1136,7 @@ pub fn run() {
             register_browser_integration,
             open_extension_folder,
             search_organized_files,
+            list_system_drives,
             fast_search_files,
             clear_search_cache,
             open_file_default,
