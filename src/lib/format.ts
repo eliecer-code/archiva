@@ -30,12 +30,30 @@ export function formatTime(iso: string): string {
   return `${dayMonth} ${hhmm}`;
 }
 
+export function isDriveRoot(path: string): boolean {
+  if (!path) return false;
+  const cleaned = path.trim().replace(/^\\\\\?\\/, "");
+  return /^[a-zA-Z]:[\\/]*$/.test(cleaned);
+}
+
+export function normalizePathKey(path: string): string {
+  const cleaned = path.trim().replace(/^\\\\\?\\/, "");
+  if (/^[a-zA-Z]:[\\/]*$/.test(cleaned)) {
+    return `${cleaned[0].toLowerCase()}:\\`;
+  }
+  return cleaned.replace(/[\\/]+$/, "").toLowerCase();
+}
+
 export function baseFolderName(path: string): string {
   if (!path) return "Descargas";
-  const cleaned = path.replace(/[\\/]+$/, "");
+  const trimmed = path.trim().replace(/^\\\\\?\\/, "");
+  if (/^[a-zA-Z]:[\\/]*$/.test(trimmed)) {
+    return `Disco ${trimmed[0].toUpperCase()}:`;
+  }
+  const cleaned = trimmed.replace(/[\\/]+$/, "");
   const parts = cleaned.split(/[\\/]/);
   const last = parts[parts.length - 1];
-  if (!last) return path;
+  if (!last) return trimmed;
   if (last.toLowerCase() === "downloads") return "Descargas";
   return last;
 }

@@ -201,10 +201,35 @@ pub struct FastSearchHit {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemDriveInfo {
+    pub path: String,
+    pub letter: String,
+    pub label: String,
+    pub display_name: String,
+    pub drive_type: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchIndexProgress {
+    pub root: String,
+    pub root_label: String,
+    pub dirs_scanned: usize,
+    pub entries_indexed: usize,
+    pub current_folder: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FastSearchResponse {
     pub hits: Vec<FastSearchHit>,
     pub total_matches: usize,
     pub total_indexed: usize,
+    #[serde(default)]
+    pub folders_indexed: usize,
+    #[serde(default)]
+    pub max_entries_limit: usize,
     pub elapsed_ms: u64,
     pub from_cache: bool,
     pub truncated_index: bool,

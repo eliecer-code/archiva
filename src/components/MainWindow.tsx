@@ -551,7 +551,8 @@ export function MainWindow() {
     },
     search: {
       title: "Buscador rápido",
-      subtitle: "Busca al instante en Descargas o en cualquier carpeta de Windows con índice en memoria.",
+      subtitle:
+        "Busca al instante en Descargas, carpetas o discos completos (C:, D:) con índice paralelo en Rust.",
     },
     downloads: {
       title: "Descargas aceleradas",

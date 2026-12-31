@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Check,
@@ -11,16 +12,25 @@ import {
   FolderCog,
   FolderOpen,
   FolderPlus,
+  HardDrive,
   Search,
   X,
 } from "lucide-react";
-import { baseFolderName, formatBytes, formatTime, isTauriRuntime } from "../lib/format";
+import {
+  baseFolderName,
+  formatBytes,
+  formatTime,
+  isTauriRuntime,
+  normalizePathKey,
+} from "../lib/format";
 import type {
   CategoryRule,
   DownloadTaskSnapshot,
   FastSearchHit,
   FastSearchResponse,
   HistoryEntry,
+  SearchIndexProgress,
+  SystemDriveInfo,
 } from "../types";
 import { CategoryBadge } from "./CategoryBadge";
 
@@ -63,10 +73,6 @@ type QuickScope = "watch" | "custom" | "all";
 
 const NUMBER_FMT = new Intl.NumberFormat("es");
 
-function normalizePathKey(p: string): string {
-  return p.trim().replace(/[\\/]+$/, "").toLowerCase();
-}
-
 export function QuickSearch({
   open,
   onClose,
@@ -82,6 +88,8 @@ export function QuickSearch({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [scopeMode, setScopeMode] = useState<QuickScope>("watch");
   const [customRoot, setCustomRoot] = useState<string | null>(null);
+  const [drives, setDrives] = useState<SystemDriveInfo[]>([]);
+  const [indexProgress, setIndexProgress] = useState<SearchIndexProgress | null>(null);
 
   const [diskResponse, setDiskResponse] = useState<FastSearchResponse | null>(null);
   const [searchingDisk, setSearchingDisk] = useState(false);
@@ -90,15 +98,36 @@ export function QuickSearch({
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const copyTimerRef = useRef<number | null>(null);
   const reqIdRef = useRef(0);
+  const targetRootKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setActiveIndex(0);
     setCopiedKey(null);
+    setIndexProgress(null);
     inputRef.current?.focus();
 
+    if (isTauriRuntime()) {
+      invoke<SystemDriveInfo[]>("list_system_drives")
+        .then((list) => setDrives(list))
+        .catch(() => setDrives([]));
+    }
+
+    let unlisten: (() => void) | undefined;
+    if (isTauriRuntime()) {
+      listen<SearchIndexProgress>("archiva:search-index-progress", (event) => {
+        const payload = event.payload;
+        if (targetRootKeysRef.current.has(normalizePathKey(payload.root))) {
+          setIndexProgress(payload.done ? null : payload);
+        }
+      }).then((fn) => {
+        unlisten = fn;
+      });
+    }
+
     return () => {
+      unlisten?.();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -129,11 +158,29 @@ export function QuickSearch({
 
   const isMultiRoot = targetRoots.length > 1;
 
+  useEffect(() => {
+    targetRootKeysRef.current = new Set(targetRoots.map(normalizePathKey));
+  }, [targetRoots]);
+
+  const driveKeySet = useMemo(
+    () => new Set(drives.map((d) => normalizePathKey(d.path))),
+    [drives]
+  );
+
+  const visibleSearchRoots = useMemo(() => {
+    const watchKey = watchDir ? normalizePathKey(watchDir) : "";
+    return searchRoots.filter((r) => {
+      const key = normalizePathKey(r);
+      return key !== watchKey && !driveKeySet.has(key);
+    });
+  }, [searchRoots, watchDir, driveKeySet]);
+
   // Query RAM-indexed search engine shared with SearchView
   useEffect(() => {
     if (!open || !isTauriRuntime() || targetRoots.length === 0) {
       setDiskResponse(null);
       setSearchingDisk(false);
+      setIndexProgress(null);
       return;
     }
 
@@ -155,12 +202,14 @@ export function QuickSearch({
           if (reqIdRef.current === currentReq) {
             setDiskResponse(res);
             setSearchingDisk(false);
+            setIndexProgress(null);
           }
         })
         .catch(() => {
           if (reqIdRef.current === currentReq) {
             setDiskResponse(null);
             setSearchingDisk(false);
+            setIndexProgress(null);
           }
         });
     }, delay);
@@ -400,6 +449,7 @@ export function QuickSearch({
   const isCustomAdHoc =
     Boolean(customRoot) &&
     !searchRoots.some((r) => normalizePathKey(r) === normalizePathKey(customRoot!)) &&
+    !driveKeySet.has(normalizePathKey(customRoot!)) &&
     normalizePathKey(customRoot!) !== normalizePathKey(watchDir);
 
   const fileSectionLabel =
@@ -691,7 +741,32 @@ export function QuickSearch({
             {baseFolderName(watchDir) || "Descargas"}
           </button>
 
-          {searchRoots.map((root) => {
+          {drives.map((drive) => {
+            const active =
+              scopeMode === "custom" &&
+              customRoot !== null &&
+              normalizePathKey(customRoot) === normalizePathKey(drive.path);
+            return (
+              <button
+                key={drive.path}
+                type="button"
+                className="qs-scope-pill qs-drive-pill"
+                data-active={active}
+                onClick={() => {
+                  setCustomRoot(drive.path);
+                  setScopeMode("custom");
+                  setIndexProgress(null);
+                  inputRef.current?.focus();
+                }}
+                title={drive.path}
+              >
+                <HardDrive size={11} strokeWidth={1.85} aria-hidden="true" />
+                <span>{drive.display_name}</span>
+              </button>
+            );
+          })}
+
+          {visibleSearchRoots.map((root) => {
             const active =
               scopeMode === "custom" &&
               customRoot !== null &&
@@ -758,7 +833,9 @@ export function QuickSearch({
           {flatItems.length === 0 ? (
             <div className="qs-empty">
               {searchingDisk
-                ? "Indexando carpeta…"
+                ? indexProgress && !indexProgress.done
+                  ? `Leyendo ${indexProgress.root_label} · ${NUMBER_FMT.format(indexProgress.entries_indexed)} elementos en ${NUMBER_FMT.format(indexProgress.dirs_scanned)} carpetas…`
+                  : "Indexando carpeta…"
                 : query.trim()
                   ? `Sin coincidencias para “${query.trim()}”.`
                   : "Todavía no hay archivos en esta carpeta."}
