@@ -193,6 +193,7 @@ export interface FastSearchResponse {
   elapsed_ms: number;
   from_cache: boolean;
   truncated_index: boolean;
+  refreshing_in_background?: boolean;
   searched_roots: string[];
 }
 

@@ -14,6 +14,8 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Monitor,
+  RefreshCw,
   Search,
   X,
 } from "lucide-react";
@@ -46,6 +48,10 @@ interface QuickSearchProps {
   downloads: DownloadTaskSnapshot[];
   rules: CategoryRule[];
   onSelectRule?: () => void;
+  standalone?: boolean;
+  defaultScope?: "pc" | "watch";
+  focusSignal?: number;
+  onDialogOpenChange?: (open: boolean) => void;
 }
 
 type SearchItem =
@@ -72,7 +78,7 @@ type SearchItem =
       rule: CategoryRule;
     };
 
-type QuickScope = "watch" | "custom" | "all";
+type QuickScope = "pc" | "watch" | "custom" | "all";
 
 const NUMBER_FMT = new Intl.NumberFormat("es");
 
@@ -85,12 +91,16 @@ export function QuickSearch({
   downloads,
   rules,
   onSelectRule,
+  standalone = false,
+  defaultScope,
+  focusSignal,
+  onDialogOpenChange,
 }: QuickSearchProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-  const [scopeMode, setScopeMode] = useState<QuickScope>("watch");
+  const [scopeMode, setScopeMode] = useState<QuickScope>(defaultScope ?? "watch");
   const [customRoot, setCustomRoot] = useState<string | null>(null);
   const [drives, setDrives] = useState<SystemDriveInfo[]>([]);
   const [indexProgress, setIndexProgress] = useState<SearchIndexProgress | null>(null);
@@ -104,6 +114,7 @@ export function QuickSearch({
   const reqIdRef = useRef(0);
   const targetRootKeysRef = useRef<Set<string>>(new Set());
 
+  // Reset state, focus input, and refresh drive list whenever opened or triggered via Ctrl+Shift+A
   useEffect(() => {
     if (!open) return;
     setQuery("");
@@ -118,7 +129,13 @@ export function QuickSearch({
         .then((list) => setDrives(list))
         .catch(() => setDrives([]));
     }
+  }, [open, focusSignal]);
 
+  // Subscribe to background/foreground index progress while open
+  useEffect(() => {
+    if (!open) return;
+
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     if (isTauriRuntime()) {
       listen<SearchIndexProgress>("archiva:search-index-progress", (event) => {
@@ -127,11 +144,13 @@ export function QuickSearch({
           setIndexProgress(payload.done ? null : payload);
         }
       }).then((fn) => {
-        unlisten = fn;
+        if (cancelled) fn();
+        else unlisten = fn;
       });
     }
 
     return () => {
+      cancelled = true;
       unlisten?.();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -141,6 +160,12 @@ export function QuickSearch({
   }, [open]);
 
   const targetRoots = useMemo<string[]>(() => {
+    if (scopeMode === "pc") {
+      if (drives.length > 0) {
+        return drives.map((d) => d.path);
+      }
+      return watchDir ? [watchDir] : [];
+    }
     if (scopeMode === "custom" && customRoot) {
       return [customRoot];
     }
@@ -159,7 +184,7 @@ export function QuickSearch({
       return merged;
     }
     return watchDir ? [watchDir] : [];
-  }, [scopeMode, customRoot, watchDir, searchRoots]);
+  }, [scopeMode, customRoot, watchDir, searchRoots, drives]);
 
   const isMultiRoot = targetRoots.length > 1;
 
@@ -180,27 +205,29 @@ export function QuickSearch({
     });
   }, [searchRoots, watchDir, driveKeySet]);
 
-  // Query RAM-indexed search engine shared with SearchView
-  useEffect(() => {
-    if (!open || !isTauriRuntime() || targetRoots.length === 0) {
-      setDiskResponse(null);
-      setSearchingDisk(false);
-      setIndexProgress(null);
-      return;
-    }
+  // Query RAM/persisted search engine shared with SearchView
+  const runSearch = useCallback(
+    (forceReindex: boolean) => {
+      if (!open || !isTauriRuntime() || targetRoots.length === 0) {
+        setDiskResponse(null);
+        setSearchingDisk(false);
+        setIndexProgress(null);
+        return;
+      }
 
-    const currentReq = ++reqIdRef.current;
-    const delay = query.trim().length === 0 ? 0 : 45;
-    setSearchingDisk(true);
+      const currentReq = ++reqIdRef.current;
+      setSearchingDisk(true);
+      if (forceReindex) {
+        setIndexProgress(null);
+      }
 
-    const timer = window.setTimeout(() => {
       invoke<FastSearchResponse>("fast_search_files", {
         roots: targetRoots,
         query,
         kindFilter: "all",
         sortBy: "relevance",
         includeHidden: false,
-        forceReindex: false,
+        forceReindex,
         limit: query.trim().length === 0 ? 10 : 24,
       })
         .then((res) => {
@@ -217,10 +244,22 @@ export function QuickSearch({
             setIndexProgress(null);
           }
         });
-    }, delay);
+    },
+    [open, targetRoots, query]
+  );
 
+  useEffect(() => {
+    if (!open || !isTauriRuntime() || targetRoots.length === 0) {
+      setDiskResponse(null);
+      setSearchingDisk(false);
+      setIndexProgress(null);
+      return;
+    }
+
+    const delay = query.trim().length === 0 ? 0 : 45;
+    const timer = window.setTimeout(() => runSearch(false), delay);
     return () => window.clearTimeout(timer);
-  }, [open, query, targetRoots]);
+  }, [open, query, targetRoots, runSearch]);
 
   const diskHits = diskResponse?.hits ?? [];
 
@@ -420,15 +459,20 @@ export function QuickSearch({
 
   const handlePickAdHocFolder = async () => {
     if (!isTauriRuntime()) return;
-    const selected = await openDialog({
-      directory: true,
-      multiple: false,
-      title: "Buscar en otra carpeta",
-      defaultPath: customRoot || watchDir || undefined,
-    });
-    if (typeof selected === "string" && selected.trim()) {
-      setCustomRoot(selected.trim());
-      setScopeMode("custom");
+    onDialogOpenChange?.(true);
+    try {
+      const selected = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Buscar en otra carpeta",
+        defaultPath: customRoot || watchDir || undefined,
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        setCustomRoot(selected.trim());
+        setScopeMode("custom");
+      }
+    } finally {
+      onDialogOpenChange?.(false);
     }
     inputRef.current?.focus();
   };
@@ -494,11 +538,18 @@ export function QuickSearch({
     normalizePathKey(customRoot!) !== normalizePathKey(watchDir);
 
   const fileSectionLabel =
-    scopeMode === "custom" && customRoot
-      ? `En ${baseFolderName(customRoot)}`
-      : scopeMode === "all"
-        ? "Todas las carpetas"
-        : "Carpetas organizadas";
+    scopeMode === "pc"
+      ? "En todo el PC"
+      : scopeMode === "custom" && customRoot
+        ? `En ${baseFolderName(customRoot)}`
+        : scopeMode === "all"
+          ? "Todas las carpetas"
+          : "Carpetas organizadas";
+
+  const allPcTooltip =
+    drives.length > 0
+      ? `Buscar en todos los discos: ${drives.map((d) => d.path).join(", ")}`
+      : "Buscar en todo el PC";
 
   const renderSection = (label: string, items: SearchItem[]) => {
     if (items.length === 0) return null;
@@ -751,19 +802,12 @@ export function QuickSearch({
     );
   };
 
-  return (
-    <div
-      className="qs-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
+  const dialogContent = (
+    <>
       <div
-        className="qs-dialog"
+        className={standalone ? "qs-dialog qs-standalone-dialog" : "qs-dialog"}
         role="dialog"
-        aria-modal="true"
+        aria-modal={standalone ? undefined : true}
         aria-label="Búsqueda rápida"
       >
         <div className="qs-search-bar">
@@ -792,9 +836,41 @@ export function QuickSearch({
               <X size={14} strokeWidth={1.75} />
             </button>
           )}
+          <button
+            type="button"
+            className="icon-btn qs-reindex-btn"
+            onClick={() => {
+              runSearch(true);
+              inputRef.current?.focus();
+            }}
+            disabled={searchingDisk || targetRoots.length === 0}
+            title="Reindexar ahora"
+            aria-label="Reindexar ahora"
+          >
+            <RefreshCw
+              size={13}
+              strokeWidth={1.85}
+              className={searchingDisk ? "sv-spin" : undefined}
+            />
+          </button>
         </div>
 
         <div className="qs-scope-bar" role="group" aria-label="Carpeta de búsqueda">
+          <button
+            type="button"
+            className="qs-scope-pill qs-pc-pill"
+            data-active={scopeMode === "pc"}
+            onClick={() => {
+              setScopeMode("pc");
+              setIndexProgress(null);
+              inputRef.current?.focus();
+            }}
+            title={allPcTooltip}
+          >
+            <Monitor size={11} strokeWidth={1.85} aria-hidden="true" />
+            <span>Todo el PC</span>
+          </button>
+
           <button
             type="button"
             className="qs-scope-pill"
@@ -917,7 +993,7 @@ export function QuickSearch({
           )}
         </div>
 
-        <div className="qs-footer">
+        <div className="qs-footer" data-tauri-drag-region={standalone ? true : undefined}>
           <div className="qs-footer-keys">
             <span className="qs-footer-hint">
               <kbd className="kbd">↑</kbd>
@@ -940,6 +1016,7 @@ export function QuickSearch({
           {diskResponse && (
             <span className="qs-telemetry">
               {diskResponse.elapsed_ms} ms · {NUMBER_FMT.format(diskResponse.total_indexed)} elementos
+              {diskResponse.refreshing_in_background ? " · Actualizando…" : ""}
             </span>
           )}
         </div>
@@ -956,6 +1033,23 @@ export function QuickSearch({
           }}
         />
       )}
+    </>
+  );
+
+  if (standalone) {
+    return <div className="qs-standalone-shell">{dialogContent}</div>;
+  }
+
+  return (
+    <div
+      className="qs-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      {dialogContent}
     </div>
   );
 }

@@ -10,6 +10,7 @@ import {
   Folder,
   FolderOpen,
   HardDrive,
+  Monitor,
   Pin,
   RefreshCw,
   Search,
@@ -41,7 +42,7 @@ interface SearchViewProps {
   onNotice: (tone: "success" | "error" | "info", text: string) => void;
 }
 
-type ScopeMode = "watch" | "custom" | "all";
+type ScopeMode = "pc" | "watch" | "custom" | "all";
 
 const KIND_OPTIONS: Array<{ value: SearchKindFilter; label: string }> = [
   { value: "all", label: "Todos" },
@@ -114,6 +115,12 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
   const searchRoots = config?.search_roots ?? [];
 
   const targetRoots = useMemo<string[]>(() => {
+    if (scopeMode === "pc") {
+      if (drives.length > 0) {
+        return drives.map((d) => d.path);
+      }
+      return watchDir ? [watchDir] : [];
+    }
     if (scopeMode === "custom" && activeCustomRoot) {
       return [activeCustomRoot];
     }
@@ -132,7 +139,7 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
       return merged;
     }
     return watchDir ? [watchDir] : [];
-  }, [scopeMode, activeCustomRoot, watchDir, searchRoots]);
+  }, [scopeMode, activeCustomRoot, watchDir, searchRoots, drives]);
 
   useEffect(() => {
     targetRootKeysRef.current = new Set(targetRoots.map(normalizePathKey));
@@ -425,12 +432,20 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
         response.folders_indexed && response.folders_indexed > 0
           ? ` · ${NUMBER_FMT.format(response.folders_indexed)} carpetas`
           : "";
-      return `${matchPart} de ${NUMBER_FMT.format(response.total_indexed)}${foldersPart} · ${response.elapsed_ms} ms · ${response.from_cache ? "en memoria" : "recién indexado"}`;
+      const refreshPart = response.refreshing_in_background
+        ? " · actualizando en segundo plano"
+        : "";
+      return `${matchPart} de ${NUMBER_FMT.format(response.total_indexed)}${foldersPart} · ${response.elapsed_ms} ms · ${response.from_cache ? "en memoria" : "recién indexado"}${refreshPart}`;
     }
     return loading ? "Indexando…" : "Listo para buscar";
   })();
 
   const maxEntriesLabel = NUMBER_FMT.format(response?.max_entries_limit ?? 1_500_000);
+
+  const allPcTooltip =
+    drives.length > 0
+      ? `Buscar en todos los discos: ${drives.map((d) => d.path).join(", ")}`
+      : "Buscar en todo el PC";
 
   return (
     <div className="sv-container" onKeyDown={handleKeyDown}>
@@ -482,6 +497,21 @@ export function SearchView({ config, onSaveSearchRoots, onNotice }: SearchViewPr
         </div>
 
         <div className="sv-scope-bar" role="group" aria-label="Discos y carpetas incluidas en la búsqueda">
+          <button
+            type="button"
+            className="sv-scope-chip sv-pc-chip"
+            data-active={scopeMode === "pc"}
+            onClick={() => {
+              setScopeMode("pc");
+              setIndexProgress(null);
+              inputRef.current?.focus();
+            }}
+            title={allPcTooltip}
+          >
+            <Monitor size={12} strokeWidth={1.85} aria-hidden="true" />
+            <span>Todo el PC</span>
+          </button>
+
           <button
             type="button"
             className="sv-scope-chip"

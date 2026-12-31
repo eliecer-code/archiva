@@ -137,6 +137,7 @@ export function MainWindow() {
     let unlistenDownloadsList: (() => void) | undefined;
     let unlistenSearch: (() => void) | undefined;
     let unlistenDownloads: (() => void) | undefined;
+    let unlistenRules: (() => void) | undefined;
     listen<AppSnapshot>("archiva:state-updated", (event) => {
       setSnapshot(event.payload);
     }).then((fn) => {
@@ -157,6 +158,11 @@ export function MainWindow() {
     }).then((fn) => {
       unlistenDownloads = fn;
     });
+    listen("archiva:focus-rules", () => {
+      setActiveTab("rules");
+    }).then((fn) => {
+      unlistenRules = fn;
+    });
 
     invoke<BrowserIntegrationStatus>("get_browser_integration_status")
       .then((st) => setBrowserStatus(st))
@@ -167,6 +173,7 @@ export function MainWindow() {
       unlistenDownloadsList?.();
       unlistenSearch?.();
       unlistenDownloads?.();
+      unlistenRules?.();
     };
   }, [loadSnapshot]);
 
@@ -579,7 +586,7 @@ export function MainWindow() {
     search: {
       title: "Buscador rápido",
       subtitle:
-        "Busca al instante en Descargas, carpetas o discos completos (C:, D:) con índice paralelo en Rust.",
+        "Busca al instante en todo el PC, discos individuales (C:, D:) o carpetas con índice persistente en Rust.",
     },
     downloads: {
       title: "Descargas aceleradas",
