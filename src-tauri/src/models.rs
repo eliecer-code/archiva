@@ -12,6 +12,10 @@ fn default_max_concurrent_downloads() -> u32 {
     3
 }
 
+fn default_theme() -> String {
+    "light".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategoryRule {
     pub id: String,
@@ -48,6 +52,8 @@ pub struct AppConfig {
     pub detect_duplicates: bool,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
     #[serde(default = "default_true")]
     pub browser_intercept_enabled: bool,
     pub recent_custom_dirs: Vec<String>,

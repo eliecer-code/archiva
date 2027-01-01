@@ -38,7 +38,8 @@ use watcher::WatcherService;
 
 pub const STATE_UPDATED_EVENT: &str = "archiva:state-updated";
 pub const DOWNLOADS_UPDATED_EVENT: &str = "archiva:downloads-updated";
-pub const OPEN_QUICK_SEARCH_EVENT: &str = "archiva:open-quick-search";
+pub const OPEN_SPOTLIGHT_EVENT: &str = "archiva:open-spotlight";
+pub const THEME_CHANGED_EVENT: &str = "archiva:theme-changed";
 pub const FOCUS_RULES_EVENT: &str = "archiva:focus-rules";
 pub const SEARCH_INDEX_PROGRESS_EVENT: &str = "archiva:search-index-progress";
 pub const POPUP_WIDTH_LOGICAL: f64 = 440.0;
@@ -171,7 +172,7 @@ pub fn show_and_position_spotlight(app: &AppHandle) {
     let _ = win.unminimize();
     let _ = win.set_always_on_top(true);
     let _ = win.set_focus();
-    let _ = app.emit_to("spotlight", OPEN_QUICK_SEARCH_EVENT, ());
+    let _ = win.emit(OPEN_SPOTLIGHT_EVENT, ());
 }
 
 pub fn toggle_spotlight_window(app: &AppHandle) {
@@ -185,6 +186,9 @@ pub fn toggle_spotlight_window(app: &AppHandle) {
 }
 
 pub fn reveal_main_window(app: &AppHandle) {
+    if let Some(spot) = app.get_webview_window("spotlight") {
+        let _ = spot.hide();
+    }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
@@ -505,6 +509,11 @@ fn update_config(
 ) -> Result<AppConfig, String> {
     let mut sanitized = config;
     sanitized.countdown_seconds = sanitized.countdown_seconds.clamp(2, 60);
+    sanitized.theme = if sanitized.theme.trim().eq_ignore_ascii_case("dark") {
+        "dark".to_string()
+    } else {
+        "light".to_string()
+    };
 
     // Sync autostart with OS
     let autostart_mgr = app.autolaunch();
@@ -515,6 +524,7 @@ fn update_config(
     }
 
     save_config(&sanitized).map_err(|e| e.to_string())?;
+    let _ = app.emit(THEME_CHANGED_EVENT, sanitized.theme.clone());
 
     let new_watch_dir = PathBuf::from(&sanitized.watch_dir);
     let enabled = sanitized.watch_enabled;
@@ -571,6 +581,26 @@ fn toggle_silent_mode(
     }
     emit_state_updated(&app);
     Ok(enabled)
+}
+
+#[tauri::command]
+fn set_theme(app: AppHandle, state: State<AppState>, theme: String) -> Result<String, String> {
+    let normalized = if theme.trim().eq_ignore_ascii_case("dark") {
+        "dark".to_string()
+    } else {
+        "light".to_string()
+    };
+    {
+        let mut cfg = state
+            .config
+            .lock()
+            .map_err(|_| "Estado ocupado".to_string())?;
+        cfg.theme = normalized.clone();
+        save_config(&cfg).map_err(|e| e.to_string())?;
+    }
+    let _ = app.emit(THEME_CHANGED_EVENT, normalized.clone());
+    emit_state_updated(&app);
+    Ok(normalized)
 }
 
 #[tauri::command]
@@ -1235,6 +1265,7 @@ pub fn run() {
             update_config,
             toggle_watcher,
             toggle_silent_mode,
+            set_theme,
             preview_initial_organization,
             complete_onboarding,
             organize_all_now,
