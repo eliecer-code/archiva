@@ -1,6 +1,6 @@
 [package]
 name = "archiva"
-version = "0.4.2"
+version = "0.5.0"
 description = "Organizador automático de descargas para Windows"
 authors = ["Archiva"]
 edition = "2021"
