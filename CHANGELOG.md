@@ -3,6 +3,15 @@
 Todos los cambios relevantes de **Archiva** se documentan en este archivo.  
 Este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/) (pre-1.0 mientras se estabilizan funciones).
 
+## [0.5.0] - 2027-01-01
+
+### Añadido
+- **Modo oscuro (*Midnight Baltic Glass*) con onda circular:** nuevo tema oscuro completo con contraste WCAG AA+ en todas las vistas, modales y previsualizador (`Quick Look`, `QuickSearch`, aviso flotante y ventana `spotlight`). Al pulsar el botón de tema en la barra superior o en **Preferencias**, la transición se expande en **onda circular** (`startViewTransition` + `clip-path: circle(...)`) desde el origen del clic (respetando `prefers-reduced-motion`).
+- **Sincronización y persistencia del tema:** el modo claro/oscuro se guarda en `config.json` y `localStorage` (evitando destellos al abrir) y se sincroniza en tiempo real entre las 3 ventanas (`main`, `popup` y `spotlight`) mediante el comando `set_theme` y el evento `archiva:theme-changed`.
+
+### Corregido
+- **Buscador global `Ctrl+Shift+A` en ventana principal:** se separó el evento exclusivo `archiva:open-spotlight` (emitido solo en la ventana flotante `spotlight`) y se eliminó el listener residual en `MainWindow`, evitando que el buscador interno permaneciera abierto al cerrar la ventana flotante y volver al aplicativo. Además, al enfocar la ventana principal se oculta `spotlight` si seguía visible.
+
 ## [0.4.2] - 2026-12-31
 
 ### Mejorado

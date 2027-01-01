@@ -176,6 +176,7 @@ pub fn default_config() -> AppConfig {
         detect_duplicates: true,
         onboarding_completed: false,
         browser_intercept_enabled: true,
+        theme: "light".to_string(),
         recent_custom_dirs: Vec::new(),
         search_roots: Vec::new(),
         rules: default_rules(),
@@ -191,6 +192,11 @@ pub fn load_config() -> AppConfig {
             }
             if cfg.countdown_seconds == 0 {
                 cfg.countdown_seconds = 6;
+            }
+            if !cfg.theme.trim().eq_ignore_ascii_case("dark") {
+                cfg.theme = "light".to_string();
+            } else {
+                cfg.theme = "dark".to_string();
             }
             return cfg;
         }
@@ -313,6 +319,7 @@ mod tests {
         assert!(parsed.detect_duplicates);
         assert!(!parsed.onboarding_completed);
         assert!(parsed.browser_intercept_enabled);
+        assert_eq!(parsed.theme, "light");
         assert!(parsed.search_roots.is_empty());
         assert!(!parsed.rules[0].subfolder_by_month);
         assert!(parsed.rules[0].domains.is_empty());
