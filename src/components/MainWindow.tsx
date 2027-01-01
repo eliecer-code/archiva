@@ -13,12 +13,14 @@ import {
   FolderCog,
   FolderOpen,
   Inbox,
+  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Settings,
   ShieldCheck,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,9 +32,16 @@ import {
   formatTime,
   isTauriRuntime,
 } from "../lib/format";
+import {
+  applyTheme,
+  getStoredTheme,
+  normalizeTheme,
+  toggleThemeWithWave,
+} from "../lib/theme";
 import type {
   AppConfig,
   AppSnapshot,
+  AppTheme,
   CategoryRule,
   DownloadTaskSnapshot,
   HistoryEntry,
@@ -77,6 +86,7 @@ function makeId(): string {
 
 export function MainWindow() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
+  const [theme, setTheme] = useState<AppTheme>(getStoredTheme);
   const [activeTab, setActiveTab] = useState<MainTab>("activity");
   const [search, setSearch] = useState("");
   const [filterMode, setFilterMode] = useState<"all" | "auto" | "custom">("all");
@@ -117,6 +127,11 @@ export function MainWindow() {
     if (!isTauriRuntime()) return;
     try {
       const data = await invoke<AppSnapshot>("get_snapshot");
+      if (data.config.theme) {
+        const next = normalizeTheme(data.config.theme);
+        applyTheme(next);
+        setTheme(next);
+      }
       setSnapshot(data);
     } catch (err) {
       setNotice({
@@ -132,10 +147,15 @@ export function MainWindow() {
 
     let unlistenState: (() => void) | undefined;
     let unlistenDownloadsList: (() => void) | undefined;
-    let unlistenSearch: (() => void) | undefined;
     let unlistenDownloads: (() => void) | undefined;
     let unlistenRules: (() => void) | undefined;
+    let unlistenTheme: (() => void) | undefined;
     listen<AppSnapshot>("archiva:state-updated", (event) => {
+      if (event.payload.config.theme) {
+        const next = normalizeTheme(event.payload.config.theme);
+        applyTheme(next);
+        setTheme(next);
+      }
       setSnapshot(event.payload);
     }).then((fn) => {
       unlistenState = fn;
@@ -144,11 +164,6 @@ export function MainWindow() {
       setSnapshot((prev) => (prev ? { ...prev, downloads: event.payload } : prev));
     }).then((fn) => {
       unlistenDownloadsList = fn;
-    });
-    listen("archiva:open-quick-search", () => {
-      setQuickSearchOpen(true);
-    }).then((fn) => {
-      unlistenSearch = fn;
     });
     listen("archiva:focus-downloads", () => {
       setActiveTab("downloads");
@@ -160,6 +175,13 @@ export function MainWindow() {
     }).then((fn) => {
       unlistenRules = fn;
     });
+    listen<AppTheme>("archiva:theme-changed", (event) => {
+      const next = normalizeTheme(event.payload);
+      applyTheme(next);
+      setTheme(next);
+    }).then((fn) => {
+      unlistenTheme = fn;
+    });
 
     invoke<BrowserIntegrationStatus>("get_browser_integration_status")
       .then((st) => setBrowserStatus(st))
@@ -168,9 +190,9 @@ export function MainWindow() {
     return () => {
       unlistenState?.();
       unlistenDownloadsList?.();
-      unlistenSearch?.();
       unlistenDownloads?.();
       unlistenRules?.();
+      unlistenTheme?.();
     };
   }, [loadSnapshot]);
 
@@ -291,6 +313,29 @@ export function MainWindow() {
       }
     },
     []
+  );
+
+  const handleToggleTheme = useCallback(
+    async (triggerEl?: HTMLElement | null) => {
+      const next: AppTheme = theme === "dark" ? "light" : "dark";
+      toggleThemeWithWave(next, triggerEl ?? null, () => {
+        setTheme(next);
+        setSnapshot((prev) =>
+          prev ? { ...prev, config: { ...prev.config, theme: next } } : prev
+        );
+      });
+      if (isTauriRuntime()) {
+        try {
+          await invoke<string>("set_theme", { theme: next });
+        } catch (err) {
+          setNotice({
+            tone: "error",
+            text: typeof err === "string" ? err : "No se pudo guardar el tema.",
+          });
+        }
+      }
+    },
+    [theme]
   );
 
   const handleToggleWatcher = async () => {
@@ -781,9 +826,23 @@ export function MainWindow() {
           <div className="topbar-actions">
             <button
               type="button"
+              className="icon-btn theme-toggle-btn"
+              onClick={(e) => void handleToggleTheme(e.currentTarget)}
+              aria-pressed={theme === "dark"}
+              title={theme === "dark" ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+              aria-label={theme === "dark" ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+            >
+              {theme === "dark" ? (
+                <Sun size={15} strokeWidth={1.85} className="mi-theme" />
+              ) : (
+                <Moon size={15} strokeWidth={1.85} className="mi-theme" />
+              )}
+            </button>
+            <button
+              type="button"
               className="btn btn-quiet"
               onClick={() => setQuickSearchOpen(true)}
-              title="Búsqueda rápida (Ctrl+K o Ctrl+Shift+A)"
+              title="Búsqueda rápida (Ctrl+K)"
             >
               <Search size={14} strokeWidth={1.85} className="mi-search" />
               <span>Buscar</span>
@@ -1338,6 +1397,27 @@ export function MainWindow() {
             {activeTab === "settings" && config && (
               <>
                 <section className="surface-panel" aria-label="Configuración general">
+                  <div className="setting-row">
+                    <div className="setting-copy">
+                      <span className="setting-title">Modo oscuro</span>
+                      <span className="setting-desc">
+                        Cambia la apariencia de todas las ventanas de Archiva con una transición
+                        suave.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="switch"
+                      role="switch"
+                      aria-checked={theme === "dark"}
+                      aria-label="Activar modo oscuro"
+                      data-checked={theme === "dark"}
+                      onClick={(e) => void handleToggleTheme(e.currentTarget)}
+                    >
+                      <span className="switch-thumb" />
+                    </button>
+                  </div>
+
                   <div className="setting-row">
                     <div className="setting-copy">
                       <span className="setting-title">Carpeta vigilada</span>

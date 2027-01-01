@@ -79,3 +79,21 @@ Layered translucency tuned for Operate-mode clarity and WCAG AA contrast over su
   - `.mi-undo` `rotate(-30deg)` · `.mi-refresh:not(.sv-spin)` `rotate(65deg)` · `.mi-copy` `scale(1.08) translateY(-0.5px)` · `.mi-pin` `rotate(-14deg) scale(1.06)`
   - `.mi-route-arrow` `translateX(2.5px)` on `.activity-row:hover` / `.route-track:hover`
 - **Row Microinteractions:** `.activity-row:hover` and `.sv-row:hover` apply a subtle `1px` inset leading bar (`rgba(27, 77, 122, 0.45)`), lift to `--glass-surface-hover`, and gently scale `.cat-badge` (`1.06`) / `.cat-badge-icon` (`1.04`). The `.activity-row` route column widens to `minmax(220px, 1.5fr)` so destination pills breathe cleanly.
+
+## 7. Midnight Baltic Glass (`[data-theme="dark"]` — v0.5.0)
+
+Archiva pairs its light Frosted Baltic Glass mode with a high-contrast nocturnal theme activated via `:root[data-theme="dark"]` (`color-scheme: dark`).
+
+| Role | Token | Dark Value | Notes |
+| :--- | :--- | :--- | :--- |
+| Ground | `--ground` | `#0b1320` | Deep nocturnal workspace base |
+| Surface | `--surface` | `#111c2d` | Cards, panels, modals, preview papers |
+| Subtle / Hover | `--surface-subtle` / `--surface-hover` | `#18263b` / `#1e2f49` | Chips, secondary buttons, row/table hover |
+| Navigation rail | `--rail` / `--rail-surface` | `#080f1a` / `#111e31` | Smoked midnight vertical rail (`--rail-glass`) |
+| Primary ink | `--ink` / `--ink-secondary` / `--ink-muted` | `#eef3f9` / `#b7c6d8` / `#8298b2` | Calibrated for WCAG AA+ readability |
+| Accent | `--primary` / `--primary-soft` | `#5ba6ee` / `rgba(91,166,238,0.16)` | Text accents, links, focus rings; solid primary buttons use `#2563a6` (`#2f73bd` hover) with `#ffffff` ink (> 6:1) |
+| Semantic tones | `--amber` / `--emerald` / `--danger` | `#f59e0b` / `#22c55e` / `#f87171` | Translucent tinted soft backgrounds with bright inks (`#fcd34d`, `#86efac`) |
+| Glass layers | `--glass-surface` / `--glass-surface-strong` / `--glass-head` | `rgba(17,28,45,0.76)` / `rgba(15,25,41,0.90)` / `rgba(12,21,35,0.78)` | Soft top specular inset (`rgba(255,255,255,0.08)`) and cool slate hairlines (`rgba(148,163,184,0.16–0.28)`) |
+
+- **Quarantined dark category tokens:** Brightened for dark-surface contrast (`--cat-pdf` `#f87171`, `--cat-image` `#22d3ee`, `--cat-word` `#60a5fa`, `--cat-sheet` `#4ade80`, `--cat-slides` `#fb923c`, `--cat-text` `#94a3b8`, `--cat-video` `#818cf8`, `--cat-audio` `#2dd4bf`, `--cat-installer` `#cbd5e1`, `--cat-archive` `#fbbf24`, `--cat-system` `#a1a1aa`, `--cat-other` `#94a3b8`).
+- **Circular Wave Theme Transition:** Clicking `.theme-toggle-btn` (32×32 frosted topbar button with `.mi-theme` microanimation `rotate(-18deg) scale(1.08)`) triggers `document.startViewTransition(...)` and animates `::view-transition-new(root)` with an expanding `clip-path: circle(...)` centered on the button (`z-index: 9999`, `mix-blend-mode: normal`, `animation: none` base rules in `tokens.css`). Reduced-motion preferences skip the ripple and reset `.mi-theme` transforms.

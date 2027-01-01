@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "../lib/format";
+import { applyTheme, normalizeTheme } from "../lib/theme";
 import type { AppSnapshot } from "../types";
 import { QuickSearch } from "./QuickSearch";
 
@@ -16,7 +17,10 @@ export function SpotlightWindow() {
 
     invoke<AppSnapshot>("get_snapshot")
       .then((data) => {
-        if (!cancelled) setSnapshot(data);
+        if (!cancelled) {
+          if (data.config.theme) applyTheme(normalizeTheme(data.config.theme));
+          setSnapshot(data);
+        }
       })
       .catch(() => {});
 
@@ -24,13 +28,18 @@ export function SpotlightWindow() {
     let unlistenOpen: (() => void) | undefined;
 
     listen<AppSnapshot>("archiva:state-updated", (event) => {
-      if (!cancelled) setSnapshot(event.payload);
+      if (!cancelled) {
+        if (event.payload.config.theme) {
+          applyTheme(normalizeTheme(event.payload.config.theme));
+        }
+        setSnapshot(event.payload);
+      }
     }).then((fn) => {
       if (cancelled) fn();
       else unlistenState = fn;
     });
 
-    listen("archiva:open-quick-search", () => {
+    listen("archiva:open-spotlight", () => {
       if (!cancelled) setFocusSignal((n) => n + 1);
     }).then((fn) => {
       if (cancelled) fn();

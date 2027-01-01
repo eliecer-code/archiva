@@ -1,3 +1,5 @@
+export type AppTheme = "light" | "dark";
+
 export interface CategoryRule {
   id: string;
   name: string;
@@ -27,6 +29,7 @@ export interface AppConfig {
   recent_custom_dirs: string[];
   search_roots: string[];
   rules: CategoryRule[];
+  theme?: AppTheme;
 }
 
 export interface PendingDownload {
